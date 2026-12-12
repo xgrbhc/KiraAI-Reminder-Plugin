@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .identity import UNTRUSTED_IDS, adapter_from_session_id, build_bot_principal_id
 from .offline_store import FILES, REMINDERS, _encode, _export, _parse, _unique_object
+from .plan_preview import insert_pauses, paused_plans
 from .state_validation import ReminderStorageError
 
 PLAN_FILE = "plans.json"
@@ -22,7 +23,7 @@ _COLUMNS = {
 def _plan_rows(db, sid=None):
     where = "" if sid is None else " WHERE sid=?"
     args = () if sid is None else (sid,)
-    return {
+    rows = {
         table: [
             dict(zip(columns, row, strict=True))
             for row in db.execute(
@@ -31,6 +32,11 @@ def _plan_rows(db, sid=None):
         ]
         for table, columns in _COLUMNS.items()
     }
+    paused = paused_plans(db, sid)
+    for plan in rows["plans"]:
+        if (plan["sid"], plan["id"]) in paused:
+            plan["paused"] = True
+    return rows
 
 
 def _check_plans(data, lookup):
@@ -42,7 +48,13 @@ def _check_plans(data, lookup):
         for row in data[table]:
             if (
                 not isinstance(row, dict)
-                or row.keys() != set(columns)
+                or row.keys()
+                != set(columns)
+                | (
+                    {"paused"}
+                    if table == "plans" and row.get("paused") is True
+                    else set()
+                )
                 or any(
                     not isinstance(row[k], str) or not row[k].strip()
                     for k in columns
@@ -74,6 +86,7 @@ def _check_plans(data, lookup):
                 raise ReminderStorageError("计划机器人身份与会话不符")
         owners[sid, key] = (kind, owner, adapter)
 
+    paused = {(p["sid"], p["id"]) for p in data["plans"] if p.get("paused")}
     assigned = set()
     for member in data["members"]:
         sid, job = member["sid"], member["job_id"]
@@ -84,6 +97,8 @@ def _check_plans(data, lookup):
         if (
             not isinstance(item, dict)
             or item.get("job_id") != job
+            or item.get("_plan_pause_id")
+            != (member["plan_id"] if (sid, member["plan_id"]) in paused else None)
             or (
                 item.get("owner_type"),
                 item.get("owner_id"),
@@ -93,9 +108,10 @@ def _check_plans(data, lookup):
         ):
             raise ReminderStorageError("计划成员不存在或归属不一致")
         assigned.add((sid, job))
+    return assigned
 
 
-def _check_against_db(db, plans):
+def _check_against_db(db, plans, sid=None, *, restoring=False):
     def lookup(sid, job):
         row = db.execute(
             "SELECT payload FROM entries WHERE document=? AND sid=? AND job_id=?",
@@ -103,7 +119,18 @@ def _check_against_db(db, plans):
         ).fetchone()
         return json.loads(row[0]) if row else None
 
-    _check_plans(plans, lookup)
+    assigned = _check_plans(plans, lookup)
+    if restoring:
+        return
+    where = "" if sid is None else " AND sid=?"
+    args = (REMINDERS,) if sid is None else (REMINDERS, sid)
+    for session, key, raw in db.execute(
+        "SELECT sid,job_id,payload FROM entries WHERE document=?" + where, args
+    ):
+        if (session, key) not in assigned and json.loads(raw).get(
+            "_plan_pause_id"
+        ) is not None:
+            raise ReminderStorageError("暂停的子任务缺少计划关联")
 
 
 def read_plans(db: sqlite3.Connection) -> dict:
@@ -115,14 +142,14 @@ def read_plans(db: sqlite3.Connection) -> dict:
 
 def validate_plans(db: sqlite3.Connection, sid=None) -> None:
     """Check stored links, including owner constraints not covered by SQLite foreign keys."""
-    _check_against_db(db, _plan_rows(db, sid))
+    _check_against_db(db, _plan_rows(db, sid), sid)
 
 
 def insert_plans(db: sqlite3.Connection, plans: dict) -> None:
     """Import into an initialized database without committing the caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("导入计划需要写事务")
-    _check_against_db(db, plans)
+    _check_against_db(db, plans, restoring=True)
     db.execute("SAVEPOINT restore_plans")
     try:
         for table, columns in _COLUMNS.items():
@@ -130,6 +157,9 @@ def insert_plans(db: sqlite3.Connection, plans: dict) -> None:
                 f"INSERT INTO {table} ({','.join(columns)}) VALUES ({','.join(':' + k for k in columns)})",
                 plans[table],
             )
+        insert_pauses(
+            db, [(p["sid"], p["id"]) for p in plans["plans"] if p.get("paused")]
+        )
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK TO restore_plans")
@@ -210,5 +240,24 @@ def _read_backup(target):
                 for item in rows
                 if isinstance(item.get("job_id"), str)
             }
-    _check_plans(plans, lambda sid, job: index.get((sid, job)))
+    assigned = _check_plans(plans, lambda sid, job: index.get((sid, job)))
+    if any(
+        item.get("_plan_pause_id") is not None and key not in assigned
+        for key, item in index.items()
+    ):
+        raise ReminderStorageError("暂停的子任务缺少计划关联")
     return raw, plans
+
+
+def read_json_fallback(target: Path) -> dict[str, bytes]:
+    """Preserve suspensions as reversible manual pauses in the group-free JSON copy."""
+    documents, _ = read_backup(target)
+    data = _parse(REMINDERS, documents[REMINDERS])
+    for rows in data.values():
+        for item in rows:
+            paused = item.pop("_plan_pause_id", None)
+            missed = item.pop("_plan_missed_at", None)
+            if paused or missed:
+                item["paused"] = True
+    documents[REMINDERS] = _encode(data).encode()
+    return documents

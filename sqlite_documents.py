@@ -17,7 +17,7 @@ from .offline_store import (
 )
 from .state_validation import ReminderStorageError
 
-VERSION = 2
+VERSION = 3
 DELIVERIES = "delivery_state.json"
 
 
@@ -31,7 +31,7 @@ def transaction(path: Path, *, write=False):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        if db.execute("PRAGMA user_version").fetchone() != (VERSION,):
+        if db.execute("PRAGMA user_version").fetchone() not in ((2,), (VERSION,)):
             raise ReminderStorageError("不支持的数据库版本或初始化未完成")
         yield db
 
@@ -85,6 +85,7 @@ def create(path, snapshot, backup):
             offline_store._insert(db, name, documents.get(name, b"{}"))
         if plans is not None:
             sqlite_backup.insert_plans(db, plans)
+        sqlite_backup.validate_plans(db)
         db.execute("""CREATE TABLE store_state(
             id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL,
             pending INTEGER NOT NULL CHECK(pending IN (0,1)))""")
@@ -269,6 +270,7 @@ def reconcile_members(db, before, after, sid):
             and a.get("owner_type") == b.get("owner_type")
             and a.get("owner_id") == b.get("owner_id")
             and a.get("owner_adapter_name") == b.get("owner_adapter_name")
+            and a.get("_plan_pause_id") == b.get("_plan_pause_id")
             and ("owner_adapter_name" in a) == ("owner_adapter_name" in b)
             for a, b in zip(old, new, strict=True)
         ):

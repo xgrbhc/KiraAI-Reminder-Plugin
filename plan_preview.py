@@ -45,6 +45,26 @@ class Plan:
     title: str
     revision: int
     job_ids: tuple[str, ...]
+    paused: bool = False
+
+
+def paused_plans(db, sid=None):
+    # Older snapshots and runtime databases have no suspension table.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_pauses'").fetchone():
+        return set()
+    if sid is None:
+        return set(db.execute("SELECT sid,plan_id FROM plan_pauses"))
+    return set(db.execute("SELECT sid,plan_id FROM plan_pauses WHERE sid=?", (sid,)))
+
+
+def insert_pauses(db, rows):
+    if not rows:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS plan_pauses (
+        sid TEXT NOT NULL, plan_id TEXT NOT NULL, PRIMARY KEY(sid, plan_id),
+        FOREIGN KEY(sid, plan_id) REFERENCES plans(sid,id) ON DELETE CASCADE
+    )""")
+    db.executemany("INSERT INTO plan_pauses VALUES (?,?)", rows)
 
 
 class PlanConflict(ValueError):
@@ -119,7 +139,22 @@ class PlanPreview:
                 if job_id is not None:
                     self._check_member(actor, job_id, payload, ReminderOperation.VIEW)
                     jobs.append(job_id)
-            return [Plan(*key, tuple(jobs)) for key, jobs in groups.items()]
+            paused = paused_plans(self._db, actor.session_id)
+            return [Plan(*key, tuple(jobs), (actor.session_id, key[0]) in paused)
+                    for key, jobs in groups.items()]
+
+    def set_paused(self, actor, plan_id, revision, paused):
+        if not self._db.in_transaction or type(paused) is not bool:
+            raise PlanConflict("计划暂停需要运行时调度事务")
+        with self._transaction(actor, ReminderOperation.EDIT) as owner:
+            self._claim(owner, plan_id, revision)
+            key = (actor.session_id, plan_id)
+            if (key in paused_plans(self._db, actor.session_id)) == paused:
+                raise PlanConflict("计划状态未改变")
+            if paused:
+                insert_pauses(self._db, [key])
+            else:
+                self._db.execute("DELETE FROM plan_pauses WHERE sid=? AND plan_id=?", key)
 
     def _attach(self, actor, plan_id, job_ids):
         if isinstance(job_ids, str):

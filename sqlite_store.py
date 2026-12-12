@@ -213,7 +213,10 @@ class SQLiteStore:
         with sql.transaction(self.path, write=True) as db:
             if sql.revision(db) != (version, 1):
                 raise Conflict("调度期间数据已变更，不能覆盖")
-            if undo:
+            if callable(undo):
+                undo(db)
+                version += 1
+            elif undo:
                 old, new, sid, (removed, root, positions) = undo
                 for name in old:
                     sql.replace(db, name, new[name], old[name], sid)
@@ -239,15 +242,24 @@ class SQLiteStore:
         )
         if not pending:
             return version
+        return await self._sync_jobs(
+            version,
+            after_save,
+            old[REMINDERS],
+            new[REMINDERS],
+            (old, new, sid, metadata),
+        )
+
+    async def _sync_jobs(self, version, after_save, before, after, undo):
         try:
             # APScheduler callbacks are synchronous and belong on the event loop.
-            after_save(old[REMINDERS], new[REMINDERS])
+            after_save(before, after)
         except Exception as failure:
             try:
                 await asyncio.to_thread(
                     self._finish,
                     version,
-                    (old, new, sid, metadata),
+                    undo,
                     isinstance(failure, ScheduleRollbackError),
                 )
             except Exception as error:
@@ -307,22 +319,42 @@ class SQLiteStore:
         async with self._scope():
             await _drain(asyncio.to_thread(self._export, Path(target)))
 
-    def _plan_transaction(self, operation, edit):
+    def _plan_transaction(self, operation, edit, sid):
         with sql.transaction(self.path, write=edit) as db:
             version = _version(db, self._version)
-            result = operation(db)
+            pending = None
             if edit:
-                db.execute("UPDATE store_state SET version=version+1")
-                version += 1
+                from .plan_scheduling import PlanEdit
+
+                pending = PlanEdit(db, sid)
+            with operation(db, pending) as result:
+                if edit:
+                    if not pending.apply(db):
+                        pending = None
+                    db.execute(
+                        "UPDATE store_state SET version=version+1,pending=?",
+                        (int(pending is not None),),
+                    )
+                    version += 1
+        return version, result, pending
+
+    async def _apply_plan(self, operation, edit, sid, after_save):
+        version, result, pending = await asyncio.to_thread(
+            self._plan_transaction, operation, edit, sid
+        )
+        if pending is not None:
+            version = await self._sync_jobs(
+                version, after_save, pending.before, pending.after, pending.rollback
+            )
         return version, result
 
-    async def run_plan(self, owner, operation, *, edit):
+    async def run_plan(self, owner, operation, *, edit, sid, after_save):
         """Serialize group metadata changes with the scheduler owner's document edits."""
         async with self._scope():
             if self._scheduler_owner is not owner or owner is None or self._recovering:
                 raise Conflict("当前插件未接管计划存储")
             self._version, result = await _drain(
-                asyncio.to_thread(self._plan_transaction, operation, edit)
+                self._apply_plan(operation, edit, sid, after_save)
             )
             return result
 

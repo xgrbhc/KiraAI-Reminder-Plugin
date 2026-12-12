@@ -1,6 +1,7 @@
 """Synchronous scheduler changes and compensation for committed reminder data."""
 
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 from apscheduler.jobstores.base import JobLookupError
@@ -16,11 +17,12 @@ def schedule_key(record: dict) -> tuple:
     return (record.get("time"), repeat,
             record.get("interval_minutes", 30) if repeat == "interval" else None,
             bool(record.get("paused")), bool(record.get("intent_suspended")),
-            record.get("schedule_revision"))
+            record.get("schedule_revision"), record.get("_plan_pause_id"), record.get("_plan_missed_at"))
 
 
 def inactive(record: dict) -> bool:
-    return bool(record.get("paused") or record.get("intent_suspended"))
+    return bool(record.get("paused") or record.get("intent_suspended")
+                or record.get("_plan_pause_id") or record.get("_plan_missed_at"))
 
 
 def reminder_job_commit(
@@ -32,10 +34,8 @@ def reminder_job_commit(
 ) -> Callable[[dict, dict], None]:
     """Build an after-save callback; it must never await external work."""
     def remove(job_id: str) -> None:
-        try:
+        with suppress(JobLookupError):
             remove_job(job_id)
-        except JobLookupError:
-            pass
 
     def commit(before: dict, after: dict) -> None:
         previous = {r["job_id"]: r for r in before.get(sid, []) if r.get("job_id")}

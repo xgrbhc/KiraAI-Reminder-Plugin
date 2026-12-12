@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import time
 import uuid
-from dataclasses import dataclass
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from typing import Any
 
 from core.plugin import logger
@@ -223,8 +223,10 @@ class ReminderService:
                             "creator_name": creator_info["creator_name"],
                             "session_type": sess_type,
                         }
-                        if category: r["category"] = category
-                        if action: r["action"] = action
+                        if category:
+                            r["category"] = category
+                        if action:
+                            r["action"] = action
                         r.update(identity_fields)
                         data[sid].append(r)
                     times_str = "\n".join(f"  {i+1}. {t.strftime('%Y-%m-%d %H:%M')}"
@@ -241,8 +243,10 @@ class ReminderService:
                      "session_type": sess_type}
                 if repeat == "interval":
                     r["interval_minutes"] = interval_minutes
-                if category: r["category"] = category
-                if action: r["action"] = action
+                if category:
+                    r["category"] = category
+                if action:
+                    r["action"] = action
                 r.update(identity_fields)
                 data[sid].append(r)
 
@@ -454,6 +458,10 @@ class ReminderService:
                 if not self._check_permission(event, r, ReminderOperation.RESUME):
                     return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if not r.get("paused"):
+                    if r.get("_plan_pause_id"):
+                        return MutationResult("ok", "任务未手动暂停，所在计划仍暂停")
+                    if r.get("_plan_missed_at"):
+                        return MutationResult("validation", "单次任务已过期，请修改到未来时间")
                     if r.get("intent_suspended"):
                         return MutationResult("ok", "任务未手动暂停，仍受意图状态限制")
                     return MutationResult("ok", f"已经处于活动状态: {r['content']}")
@@ -465,6 +473,8 @@ class ReminderService:
 
                 r["paused"] = False
                 r["schedule_revision"] = uuid.uuid4().hex
+                if r.get("_plan_pause_id"):
+                    return MutationResult("ok", "已解除手动暂停，所在计划仍暂停")
                 if r.get("intent_suspended"):
                     return MutationResult("ok", "已解除手动暂停，仍受意图状态限制")
                 return MutationResult("ok", f"已恢复: {r['content']}")
@@ -568,12 +578,18 @@ class ReminderService:
                         and (time is not None or r.get("repeat", "none") != "none")):
                     return MutationResult("validation", "无法设置过去的时间")
 
-                if content is not None: r["content"] = content
-                if time is not None: r["time"] = new_time_str
-                if repeat is not None: r["repeat"] = new_repeat
-                if category is not None: r["category"] = category
+                if content is not None:
+                    r["content"] = content
+                if time is not None:
+                    r["time"] = new_time_str
+                if repeat is not None:
+                    r["repeat"] = new_repeat
+                if category is not None:
+                    r["category"] = category
                 if action is not None:
                     self._edit_action(event, r, action)
+                if time is not None or new_repeat != "none":
+                    r.pop("_plan_missed_at", None)
                 if schedule_key(r) != old_schedule:
                     r["schedule_revision"] = uuid.uuid4().hex
 
