@@ -11,6 +11,7 @@ from typing import Any
 
 from core.plugin import logger
 
+from .autonomy import is_autonomous_reminder
 from .identity import PrincipalContext, PrincipalKind
 from .job_sync import inactive, reminder_job_commit, schedule_key
 from .permissions import ReminderOperation, can_manage_reminder
@@ -94,6 +95,16 @@ class ReminderService:
             get_scheduler=self._get_scheduler,
         )
 
+    def _action_delivery_error(self, event: Any, action: str | None, targets: Collection[dict]) -> str:
+        # Keep existing actions untouched on unrelated edits and allow explicit clearing.
+        if not action:
+            return ""
+        if any(is_autonomous_reminder(item) for item in targets):
+            return "❌ 自主提醒不支持自动动作，可省略 action 安排唤醒。"
+        if self._get_principal(event).kind is PrincipalKind.BOT:
+            return "❌ 当前不支持由机器人写入自动动作。"
+        return ""
+
     def _edit_action(self, event: Any, record: dict, action: str) -> None:
         if action:
             actor = self._get_principal(event)
@@ -166,6 +177,8 @@ class ReminderService:
             batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f") + "_" + uuid.uuid4().hex[:12]
             creator_info = self._get_creator_info(event)
             identity_fields = self._identity_fields_for_event(event)
+            if problem := self._action_delivery_error(event, action, [identity_fields]):
+                return problem
             sess_type = "gm" if ":gm:" in sid else "dm"
 
             if time_range_end:
@@ -518,6 +531,8 @@ class ReminderService:
                                    and parse_time_string(item["time"]) > now]
                     if any(not self._check_permission(event, item, ReminderOperation.EDIT) for item in targets):
                         return MutationResult("forbidden", "❌ 权限拒绝：您无权修改该批次中的部分任务")
+                    if problem := self._action_delivery_error(event, action, targets):
+                        return MutationResult("validation", problem)
                     # Validate every target before mutating, preserving the sampled times and identity.
                     for item in targets:
                         item.update(changes)
@@ -526,6 +541,8 @@ class ReminderService:
                     return MutationResult("ok", f"已更新: {r['content']} (共{len(targets)}项，保留随机时间)")
                 if edit_batch:
                     return MutationResult("validation", "仅随机任务支持批次修改")
+                if problem := self._action_delivery_error(event, action, [r]):
+                    return MutationResult("validation", problem)
 
                 old_schedule = schedule_key(r)
                 new_repeat = repeat if repeat is not None else r.get("repeat", "none")
