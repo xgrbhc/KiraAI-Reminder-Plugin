@@ -7,6 +7,8 @@ from apscheduler.jobstores.base import JobLookupError
 
 from core.plugin import logger
 
+from .state_validation import ScheduleRollbackError
+
 
 def schedule_key(record: dict) -> tuple:
     """Exclude editable metadata. The revision also detects a change back to the old time."""
@@ -94,7 +96,7 @@ def reminder_job_commit(
                     failures.append(job_id)
                     logger.error(f"[Reminder] Job compensation failed id={job_id}: {rollback_error}")
             if failures:
-                raise RuntimeError("调度更新失败，原任务恢复未完成，请检查日志后重载插件") from error
+                raise ScheduleRollbackError("调度更新失败，原任务恢复未完成，请检查日志后重载插件") from error
             raise
 
     return commit

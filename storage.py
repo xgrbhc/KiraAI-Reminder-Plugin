@@ -125,12 +125,23 @@ class ReminderStorage:
                     raise
 
 
+def in_session(storage, sid):
+    """Use indexed session views where available. Preserve confirmation wrappers."""
+    if sid is not None and hasattr(type(storage), "for_session"):
+        return storage.for_session(sid)
+    return storage
+
+
 def _digest(data: dict) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 async def recover_followup_commit(autonomy: ReminderStorage, reminders: ReminderStorage) -> None:
     """Resolve an interrupted pair before migration or scheduler startup."""
+    if getattr(autonomy, "backend", None) is not getattr(reminders, "backend", None):
+        raise ReminderStorageError("跟进关联文档不属于同一存储实例")
+    if getattr(autonomy, "backend", None) is not None:
+        return
     journal = ReminderStorage(reminders.path.with_name("followup_pending.json"))
     if not journal.path.exists():
         return
@@ -154,6 +165,12 @@ async def recover_followup_commit(autonomy: ReminderStorage, reminders: Reminder
 @asynccontextmanager
 async def modify_followups(autonomy: ReminderStorage, reminders: ReminderStorage, after_save):
     """Commit both documents under one lock order, then apply synchronous job changes."""
+    if getattr(autonomy, "backend", None) is not getattr(reminders, "backend", None):
+        raise ReminderStorageError("跟进关联文档不属于同一存储实例")
+    if getattr(autonomy, "backend", None) is not None:
+        async with autonomy.paired(reminders, after_save) as pair:
+            yield pair
+        return
     async with autonomy.read() as state, reminders.read() as records:
         journal = reminders.path.with_name("followup_pending.json")
         if journal.exists():

@@ -7,6 +7,10 @@ class ReminderStorageError(RuntimeError):
     """Raised when persisted data cannot be read or validated safely."""
 
 
+class ScheduleRollbackError(RuntimeError):
+    """The old data can be restored but live jobs still require a rebuild."""
+
+
 def validate_records(data: dict, filename: str) -> None:
     """Keep legacy fields optional while protecting the session containers."""
     for sid, records in data.items():

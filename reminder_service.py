@@ -17,7 +17,7 @@ from .job_sync import inactive, reminder_job_commit, schedule_key
 from .permissions import ReminderOperation, can_manage_reminder
 from .scheduler import reminder_schedule_info
 from .self_check import is_self_check
-from .storage import ReminderStorage
+from .storage import ReminderStorage, in_session
 from .time_utils import (
     determine_random_count,
     generate_multiple_random_times,
@@ -200,7 +200,7 @@ class ReminderService:
             elif repeat == "none" and start_time < get_local_now():
                 return "❌ 不能设置过去的时间"
 
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 allowed, reason = self._check_create_permission(event)
                 if not allowed:
                     return reason
@@ -258,7 +258,7 @@ class ReminderService:
     async def list_reminders(self, event: Any) -> str:
         try:
             sid = self._get_sid(event)
-            data = await self._storage.load()
+            data = await in_session(self._storage, sid).load()
             reminders = data.get(sid, [])
             is_admin_user = self._is_admin_user(event)
             filtered = [
@@ -309,7 +309,7 @@ class ReminderService:
         try:
             self._cleanup_tokens()
             sid = self._get_sid(event)
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 if not reminders:
                     return MutationResult("not_found", "当前没有待办")
@@ -359,7 +359,7 @@ class ReminderService:
             if pending.get("actor_key") != principal.actor_key and not self._is_admin_user(event):
                 return MutationResult("forbidden", "❌ 权限拒绝：确认令牌不属于当前主体。")
             sid, job_ids, content = pending["session_id"], pending["job_ids"], pending["content"]
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 targets = [r for r in reminders if r.get("job_id") in job_ids]
                 batch_id = pending.get("batch_id")
@@ -391,7 +391,7 @@ class ReminderService:
     async def mark_reminder_important(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
-            async with self._storage.modify() as data:
+            async with in_session(self._storage, sid).modify() as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
@@ -408,7 +408,7 @@ class ReminderService:
     async def unmark_reminder_important(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
-            async with self._storage.modify() as data:
+            async with in_session(self._storage, sid).modify() as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
@@ -428,7 +428,7 @@ class ReminderService:
     async def pause_reminder(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
@@ -446,7 +446,7 @@ class ReminderService:
     async def resume_reminder(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
@@ -494,7 +494,7 @@ class ReminderService:
                 except ValueError:
                     return MutationResult("validation", "时间格式需为 YYYY-MM-DD HH:MM")
 
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r_index = next((i for i, rv in enumerate(reminders) if rv.get("job_id") == job_id), -1)
                 if r_index == -1:

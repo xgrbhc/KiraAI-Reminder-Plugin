@@ -20,6 +20,7 @@ from .identity import (
 )
 from .job_sync import reminder_job_commit
 from .message_sources import inspect_user_message
+from .storage import in_session
 from .time_utils import get_local_now, parse_time_string
 
 try:
@@ -315,7 +316,7 @@ class SelfChecks:
             # Use the same lock order as paired follow-ups and recheck at the write boundary.
             async with (
                 p._autonomy_storage.read() as state,
-                p._storage.modify(after_save=sync) as data,
+                in_session(p._storage, sid).modify(after_save=sync) as data,
             ):
                 state.setdefault("sessions", {})
                 bot = self._source_bot(event)

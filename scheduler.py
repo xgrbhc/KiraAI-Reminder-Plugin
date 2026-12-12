@@ -15,11 +15,14 @@ from core.plugin import logger
 from core.chat.message_elements import Text
 from core.chat.message_utils import MessageChain
 
+from .config import (
+    AUTONOMOUS_DAILY_JOB_ID, AUTONOMOUS_FOLLOWUP_JOB_ID, AUTONOMOUS_RANDOM_JOB_ID, AUTONOMOUS_RANDOM_PLAN_JOB_ID,
+)
 from .identity import EventOrigin, PrincipalKind
 from .delivery import DeliveryTracker
 from .job_sync import inactive, schedule_key
 from .self_check import CAPABILITY, is_self_check
-from .storage import ReminderStorage
+from .storage import ReminderStorage, ReminderStorageError, in_session
 from .time_utils import get_local_now, parse_time_string
 
 _HEALTH_CHECK_INTERVAL = 60
@@ -106,11 +109,19 @@ class ReminderScheduler:
                 if scheduler and not scheduler.running:
                     logger.error("[Reminder] 调度器已停止，尝试重启...")
                     try:
-                        scheduler.start()
+                        backend = getattr(self._storage, "backend", None)
+                        if backend is None:
+                            scheduler.start()
+                        else:
+                            scheduler.start(paused=True)
                         await self.restore_jobs()
                         await self._restart_autonomy()
+                        if backend is not None:
+                            scheduler.resume()
                         logger.info("[Reminder] 调度器重启成功")
                     except Exception as e:
+                        if backend is not None and scheduler.running:
+                            scheduler.shutdown(wait=False)
                         logger.error(f"[Reminder] 调度器重启失败: {e}")
         except asyncio.CancelledError:
             logger.debug("[Reminder] 健康检查任务已取消")
@@ -118,7 +129,30 @@ class ReminderScheduler:
             logger.error(f"[Reminder] 健康检查异常: {e}")
 
     async def restore_jobs(self) -> None:
+        backend = getattr(self._storage, "backend", None)
+        if backend is None:
+            await self._restore_jobs(strict=False)
+            return
+        scheduler = self._get_scheduler()
+        if scheduler.get_jobs():
+            raise ReminderStorageError("数据库恢复要求独占的空调度器")
+        await backend.restore(self._restore_sqlite)
+
+    async def _restore_sqlite(self):
+        await self._delivery.reconcile(startup=True)
+        await self._restore_jobs(strict=True)
+
+    async def _restore_jobs(self, *, strict: bool) -> None:
         data = await self._storage.load()
+        if strict:
+            seen = {AUTONOMOUS_DAILY_JOB_ID, AUTONOMOUS_FOLLOWUP_JOB_ID, AUTONOMOUS_RANDOM_PLAN_JOB_ID}
+            for records in data.values():
+                for item in records:
+                    key = item.get("job_id")
+                    if (not isinstance(key, str) or not key or key in seen
+                            or key.startswith(AUTONOMOUS_RANDOM_JOB_ID + "_")):
+                        raise ReminderStorageError("任务编号缺失、跨会话重复或与自主调度冲突，不能安全重建调度")
+                    seen.add(key)
         now = get_local_now()
         restored = overdue = 0
         for sid, reminders in data.items():
@@ -135,6 +169,8 @@ class ReminderScheduler:
                     self.add_job(sid, reminder)
                     restored += 1
                 except Exception as e:
+                    if strict:
+                        raise
                     logger.warning(f"[Reminder] 恢复任务失败: {e}")
         if overdue:
             logger.info(f"[Reminder] 保留了 {overdue} 条过期一次性提醒待确认")
@@ -203,7 +239,7 @@ class ReminderScheduler:
     ) -> None:
         async with self._get_fire_semaphore():
             job_id = str(reminder.get("job_id") or "")
-            current_data = await self._storage.load()
+            current_data = await in_session(self._storage, sid).load()
             current = next(
                 (item for item in current_data.get(sid, []) if item.get("job_id") == job_id),
                 None,
@@ -262,7 +298,7 @@ class ReminderScheduler:
             sent = False
             for attempt in range(1, _FIRE_MAX_RETRIES + 1):
                 # Recheck after opening the ledger and after every retry delay.
-                latest = await self._storage.load()
+                latest = await in_session(self._storage, sid).load()
                 if (reminder not in latest.get(sid, []) or not await self._permitted(sid, reminder)
                         or (action and not self._can_publish_action(sid, reminder))):
                     await self._delivery.mark(sid, delivery_id, "failed", "reminder changed or authorization revoked")

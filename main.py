@@ -161,9 +161,15 @@ class ReminderPlugin(BasePlugin):
 
         self._scheduler = AsyncIOScheduler()
         try:
-            self._scheduler.start()
+            isolated_store = getattr(self._storage, "backend", None)
+            if isolated_store is not None:
+                self._scheduler.start(paused=True)
+            else:
+                self._scheduler.start()
             await self._restore_jobs()
             await self._start_autonomous_jobs()
+            if isolated_store is not None:
+                self._scheduler.resume()
             self._health_task = asyncio.get_event_loop().create_task(self._health_check_loop())
         except BaseException:
             self._self_checks.close()
@@ -1037,7 +1043,8 @@ class ReminderPlugin(BasePlugin):
 
     async def _restore_jobs(self):
         """Restore jobs while retaining unconfirmed overdue reminders."""
-        await self._delivery.reconcile(startup=True)
+        if getattr(self._storage, "backend", None) is None:
+            await self._delivery.reconcile(startup=True)
         await self._scheduler_service().restore_jobs()
 
     def _add_job(self, sid: str, r: Dict):

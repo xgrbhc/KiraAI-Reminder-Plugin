@@ -102,7 +102,10 @@ async def link_legacy_followups(
             intent["managed_followup_id"] = job_id
             updated = True
     if updated:
-        backup_once(autonomy.path, "pre-managed-followups")
+        if getattr(autonomy, "backend", None) is not None:
+            await autonomy.backend.backup_before("pre-managed-followups")
+        else:
+            backup_once(autonomy.path, "pre-managed-followups")
         await autonomy.save(state)
 
 
@@ -115,8 +118,34 @@ async def migrate_identity_stores(
     transaction: startup must stop on a failure and a later retry completes the
     idempotent migration before the scheduler can run.
     """
+    backend = getattr(reminders, "backend", None)
+    if backend is not getattr(deliveries, "backend", None):
+        raise ReminderStorageError("身份迁移不能混用存储实例")
+    if backend is not None:
+        async with reminders.read() as data, deliveries.read() as ledger:
+            changed = _upgrade_identities(data, ledger)
+            if any(changed):
+                await backend.backup_before(f"pre-identity-v{IDENTITY_SCHEMA_VERSION}")
+                async with reminders.paired(deliveries) as (records, entries):
+                    records.update(data)
+                    entries.update(ledger)
+            return sum(changed)
     data = await reminders.load()
     ledger = await deliveries.load()
+    changed_reminders, changed_snapshots = _upgrade_identities(data, ledger)
+    suffix = f"pre-identity-v{IDENTITY_SCHEMA_VERSION}"
+    if changed_reminders:
+        backup_once(reminders.path, suffix)
+    if changed_snapshots:
+        backup_once(deliveries.path, suffix)
+    if changed_reminders:
+        await reminders.save(data)
+    if changed_snapshots:
+        await deliveries.save(ledger)
+    return changed_reminders + changed_snapshots
+
+
+def _upgrade_identities(data: dict, ledger: dict) -> tuple[int, int]:
     changed_reminders = 0
     changed_snapshots = 0
     for sid, records in data.items():
@@ -133,13 +162,4 @@ async def migrate_identity_stores(
             if isinstance(snapshot, dict) and migrate_reminder_identity(str(sid), snapshot):
                 changed_snapshots += 1
 
-    suffix = f"pre-identity-v{IDENTITY_SCHEMA_VERSION}"
-    if changed_reminders:
-        backup_once(reminders.path, suffix)
-    if changed_snapshots:
-        backup_once(deliveries.path, suffix)
-    if changed_reminders:
-        await reminders.save(data)
-    if changed_snapshots:
-        await deliveries.save(ledger)
-    return changed_reminders + changed_snapshots
+    return changed_reminders, changed_snapshots

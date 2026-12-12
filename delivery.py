@@ -11,7 +11,7 @@ from typing import Any, Collection
 from .identity import PrincipalContext, PrincipalKind
 from .job_sync import inactive
 from .permissions import can_view_reminder
-from .storage import ReminderStorage
+from .storage import ReminderStorage, in_session
 
 
 ISSUE_STATES = frozenset({"failed", "unconfirmed", "legacy_unconfirmed"})
@@ -103,7 +103,7 @@ class DeliveryTracker:
         repeating = reminder.get("repeat", "none") != "none"
         merged = False
         delivery_id = None
-        async with self.ledger.modify() as state:
+        async with in_session(self.ledger, sid).modify() as state:
             entries = state.setdefault(sid, [])
             duplicate = False
             for entry in entries:
@@ -177,8 +177,8 @@ class DeliveryTracker:
         found = None
         merged = False
         # Hold reminders before the ledger as in review. Release both before cleanup.
-        reading = self.reminders.read() if require_current else nullcontext()
-        async with reading as records, self.ledger.modify() as state:
+        reading = in_session(self.reminders, sid).read() if require_current else nullcontext()
+        async with reading as records, in_session(self.ledger, sid).modify() as state:
             for entry in state.get(sid, []):
                 if entry.get("delivery_id") != delivery_id:
                     continue
@@ -207,11 +207,11 @@ class DeliveryTracker:
         return found
 
     async def _prune_closed(self, sid: str) -> None:
-        current = await self.reminders.load()
+        current = await in_session(self.reminders, sid).load()
         current_by_job = {
             str(item.get("job_id") or ""): item for item in current.get(sid, [])
         }
-        snapshot = await self.ledger.load()
+        snapshot = await in_session(self.ledger, sid).load()
         entries = snapshot.get(sid, [])
         eligible = [
             entry for entry in entries
@@ -228,7 +228,7 @@ class DeliveryTracker:
             entry.get("delivery_id")
             for entry in sorted(eligible, key=lambda item: item.get("updated_at", ""))[:-100]
         }
-        async with self.ledger.modify() as state:
+        async with in_session(self.ledger, sid).modify() as state:
             state[sid] = [
                 entry for entry in state.get(sid, [])
                 if entry.get("delivery_id") not in remove_ids
@@ -239,7 +239,7 @@ class DeliveryTracker:
         if reminder.get("repeat", "none") != "none":
             return
         job_id = entry.get("job_id")
-        async with self.reminders.modify() as data:
+        async with in_session(self.reminders, sid).modify() as data:
             if sid in data:
                 data[sid] = [
                     r for r in data[sid]
@@ -247,7 +247,7 @@ class DeliveryTracker:
                 ]
 
     async def find_entry(self, sid: str, delivery_id: str) -> dict | None:
-        ledger = await self.ledger.load()
+        ledger = await in_session(self.ledger, sid).load()
         return next((item for item in ledger.get(sid, []) if item.get("delivery_id") == delivery_id), None)
 
     async def pending_snapshot(self, sid: str, delivery_id: str) -> dict | None:
@@ -258,14 +258,14 @@ class DeliveryTracker:
         if _expired(entry, _now()):
             await self.mark(sid, delivery_id, "unconfirmed", "queue timeout")
             return None
-        current = (await self.reminders.load()).get(sid, [])
+        current = (await in_session(self.reminders, sid).load()).get(sid, [])
         snapshot = entry.get("reminder")
         return snapshot if snapshot in current else None
 
     async def reconcile(self, *, startup: bool = False, session_id: str | None = None) -> None:
         """Keep old overdue reminders visible; never replay ambiguous events."""
-        reminders = await self.reminders.load()
-        ledger_snapshot = await self.ledger.load()
+        reminders = await in_session(self.reminders, session_id).load()
+        ledger_snapshot = await in_session(self.ledger, session_id).load()
         if session_id is not None:
             reminders = {session_id: reminders.get(session_id, [])}
             ledger_snapshot = {session_id: ledger_snapshot.get(session_id, [])}
@@ -290,7 +290,7 @@ class DeliveryTracker:
         ):
             return
         confirmed: list[tuple[str, dict]] = []
-        async with self.ledger.modify() as state:
+        async with in_session(self.ledger, session_id).modify() as state:
             for sid, entries in state.items():
                 if session_id is not None and sid != session_id:
                     continue
@@ -355,7 +355,7 @@ class DeliveryTracker:
         autonomy_sessions: Collection[str],
         include_awaiting: bool = False,
     ) -> list[dict]:
-        state = await self.ledger.load()
+        state = await in_session(self.ledger, sid).load()
         visible_states = OPEN_STATES if include_awaiting else ISSUE_STATES
         return [
             dict(entry)
@@ -388,7 +388,7 @@ class DeliveryTracker:
         if decision != "dismiss":
             return "无效处理方式", None
         entry_copy = None
-        async with self.ledger.modify() as state:
+        async with in_session(self.ledger, sid).modify() as state:
             entry = next(
                 (item for item in state.get(sid, []) if item.get("delivery_id") == delivery_id),
                 None,
