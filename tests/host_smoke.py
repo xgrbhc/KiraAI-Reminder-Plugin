@@ -75,7 +75,7 @@ async def exercise():
         comp = manager.get_plugin_components()[pid]
         assert len(registered_names()) == len(comp.tools) == 19
         assert set(registered_names()) == set(comp.tools)
-        assert len(comp.hooks) == 7 + int(hasattr(on, "tool_call"))
+        assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call"))
         assert len(comp.pages) == 1 and len(comp.api_routes) == 6
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(f"/api/plugin/{pid}/sessions")
@@ -94,10 +94,35 @@ async def exercise():
                 await manager.reload(pid)
             else:
                 await deliver_one(plugin, sid)
+                if VERSION == "v3.5.0":
+                    await exercise_local_tool(plugin, sid)
                 await manager.terminate(pid)
         assert old_task.done() and not old_scheduler.running
     assert not registered_names()
     print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
+
+
+async def exercise_local_tool(plugin, sid):
+    """Dispatch real registered hooks and verify that the shared tool pool stays unchanged."""
+    from _events import batch, message
+    from core.plugin.handlers import EventType, event_handler_reg
+    from core.provider import LLMRequest
+    from core.tag import TagSet
+
+    plugin.config.autonomy_enabled = True
+    plugin.config.autonomy_mode = "plan_only"
+    plugin.config.allowed_sessions = [sid]
+    event = batch(message(group=None, bot="bot"), adapter="Test")
+    request = LLMRequest(tool_set=plugin.ctx.tool_mgr.build_tool_set())
+    tags = TagSet()
+    for handler in event_handler_reg.get_handlers(EventType.ON_LLM_REQUEST):
+        await handler.exec_handler(event, request, tags)
+    tool = request.tool_set.get("schedule_self_check")
+    assert tool and not event.is_stopped
+    assert "schedule_self_check" not in plugin.ctx.tool_mgr.tool_set
+    assert "已安排" in await tool.execute(event, time="2099-01-01 08:00", note="offline")
+    (item,) = (await plugin._storage.load())[sid]
+    assert item["owner_id"] == "bot:Test:bot"
 
 
 if __name__ == "__main__":

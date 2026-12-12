@@ -16,6 +16,7 @@ from .identity import PrincipalContext, PrincipalKind
 from .job_sync import inactive, reminder_job_commit, schedule_key
 from .permissions import ReminderOperation, can_manage_reminder
 from .scheduler import reminder_schedule_info
+from .self_check import is_self_check
 from .storage import ReminderStorage
 from .time_utils import (
     determine_random_count,
@@ -546,6 +547,8 @@ class ReminderService:
 
                 old_schedule = schedule_key(r)
                 new_repeat = repeat if repeat is not None else r.get("repeat", "none")
+                if is_self_check(r) and new_repeat != "none":
+                    return MutationResult("validation", "自主回看仅支持单次安排")
                 if new_repeat not in ("none", "daily", "weekly", "monthly", "yearly", "interval"):
                     return MutationResult("validation", "重复参数无效")
 

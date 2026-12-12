@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
+from contextlib import nullcontext
 from typing import Any, Collection
 
 from .identity import PrincipalContext, PrincipalKind
@@ -169,12 +170,15 @@ class DeliveryTracker:
             merged = True
         return merged
 
-    async def mark(self, sid: str, delivery_id: str, status: str, error: str = "") -> dict | None:
+    async def mark(self, sid: str, delivery_id: str, status: str, error: str = "",
+                   *, require_current: bool = False) -> dict | None:
         if status not in {"failed", "unconfirmed", "llm_received"}:
             raise ValueError("Invalid delivery state")
         found = None
         merged = False
-        async with self.ledger.modify() as state:
+        # Hold reminders before the ledger as in review. Release both before cleanup.
+        reading = self.reminders.read() if require_current else nullcontext()
+        async with reading as records, self.ledger.modify() as state:
             for entry in state.get(sid, []):
                 if entry.get("delivery_id") != delivery_id:
                     continue
@@ -185,6 +189,9 @@ class DeliveryTracker:
                 if status == "llm_received" and _expired(entry, _now()):
                     status = "unconfirmed"
                     error = "response after acknowledgement timeout"
+                if require_current and entry.get("reminder") not in records.get(sid, []):
+                    status = "unconfirmed"
+                    error = "self check changed while awaiting response"
                 entry["status"] = status
                 entry["updated_at"] = _stamp()
                 if error:

@@ -76,6 +76,7 @@ from .confirmation_routes import ConfirmationRoutes
 from .quick_commands import QuickCommands
 from .delivery import DeliveryTracker, delivery_time_fields
 from .reminder_service import ReminderService
+from .self_check import CAPABILITY, CheckTool, SelfChecks, adapter_self_id
 from .scheduler import ReminderScheduler, reminder_schedule_info
 from .web_management import mutate as mutate_web_reminder, web_metadata
 from .time_utils import (
@@ -146,6 +147,9 @@ class ReminderPlugin(BasePlugin):
         return migrated
 
     async def initialize(self):
+        if hasattr(self, "_self_checks"):
+            self._self_checks.close()
+        self._self_checks = SelfChecks(self)
         self._source_resolver().reset()
         self._confirmation_routes().pending.reset()
         await self._initialize_adapter_acl()
@@ -162,6 +166,7 @@ class ReminderPlugin(BasePlugin):
             await self._start_autonomous_jobs()
             self._health_task = asyncio.get_event_loop().create_task(self._health_check_loop())
         except BaseException:
+            self._self_checks.close()
             # Initialization can fail after jobs start; clean up on errors and cancellation.
             if self._health_task and not self._health_task.done():
                 self._health_task.cancel()
@@ -175,6 +180,7 @@ class ReminderPlugin(BasePlugin):
         logger.info("[Reminder] 插件初始化完成，调度器与健康检查已启动")
 
     async def terminate(self):
+        self._checks().close()
         if self._health_task:
             self._health_task.cancel()
             await asyncio.gather(self._health_task, return_exceptions=True)
@@ -233,6 +239,26 @@ class ReminderPlugin(BasePlugin):
                 return
         self._filter_internal_event_tools(event, req)
 
+    def _checks(self) -> SelfChecks:
+        if not hasattr(self, "_self_checks"):
+            self._self_checks = SelfChecks(self)
+        return self._self_checks
+
+    # The v3.5 host adds request-local delegation tools at priority -100.
+    @on.llm_request(priority=-101)
+    async def configure_self_check(self, event, req, tags=None, *_):
+        try:
+            await self._checks().configure(event, req, tags)
+        except Exception as error:
+            if self._marked_internal(event) or id(event) in self._checks().turns:
+                event.stop()
+            logger.error(f"[Reminder] Self check configuration failed: {error}")
+
+    async def schedule_self_check(self, event, time=None, note=None, **kwargs):
+        if kwargs:
+            return "❌ 自主回看只接受 time 和 note。"
+        return await self._checks().schedule(event, time, note)
+
     async def _autonomy_request_allowed(self, principal: PrincipalContext) -> bool:
         return await self._autonomy_coordinator().permits_event(
             principal.session_id,
@@ -244,11 +270,16 @@ class ReminderPlugin(BasePlugin):
         @on.tool_call(priority=Priority.HIGH)
         async def guard_autonomy_call(self, ctx):
             # A model turn can outlive a mode change, intent suspension or reload.
-            if ctx.event is None or not self._marked_internal(ctx.event):
+            if ctx.event is None or (id(ctx.event) not in self._checks().turns and not self._marked_internal(ctx.event)):
                 return
             principal = self._get_principal(ctx.event)
             if not principal.trusted or principal.kind is PrincipalKind.SYSTEM:
                 ctx.set_result("❌ 内部事件无效或无工具权限")
+                return
+            if CAPABILITY in principal.capabilities or id(ctx.event) in self._checks().turns:
+                if not (isinstance(ctx.tool, CheckTool) and ctx.tool.checks is self._checks()
+                        and ctx.tool.event is ctx.event and await self._checks().can_renew(ctx.event)):
+                    ctx.set_result("❌ 本次自主回看没有该工具权限。")
                 return
             if principal.is_autonomy_event and (
                 not await self._autonomy_request_allowed(principal)
@@ -348,6 +379,26 @@ class ReminderPlugin(BasePlugin):
     @on.llm_response(priority=Priority.HIGH)
     async def acknowledge_delivery(self, event: KiraMessageBatchEvent, resp: LLMResponse, *_):
         principal = self._get_principal(event)
+        turn = self._checks().turns.get(id(event))
+        if turn or CAPABILITY in principal.capabilities:
+            allowed = False
+            try:
+                if not turn or not await self._checks().can_renew(event, before_ack=True):
+                    return
+                if getattr(resp, "status", "success") != "success" or turn.delivery_id in getattr(
+                    self, "_failed_provider_deliveries", ()
+                ):
+                    await self._mark_provider_failure(turn.sid, turn.delivery_id)
+                    return
+                if not turn.acknowledged:
+                    entry = await self._delivery.mark(turn.sid, turn.delivery_id, "llm_received", require_current=True)
+                    turn.acknowledged = bool(entry and entry.get("status") == "llm_received")
+                allowed = turn.acknowledged and await self._checks().can_renew(event)
+                return
+            finally:
+                if not allowed:
+                    event.stop()
+                    resp.text_response = ""
         if not (principal.trusted and principal.delivery_id):
             return
         if principal.origin not in {EventOrigin.REMINDER_FIRE, EventOrigin.AUTONOMY_FOLLOWUP_DUE}:
@@ -452,6 +503,8 @@ class ReminderPlugin(BasePlugin):
             tool_set.remove(*disabled)
 
     def _autonomy_tools(self, principal: PrincipalContext) -> set[str]:
+        if CAPABILITY in principal.capabilities:
+            return set()
         allowed = self.config.effective_autonomy_tools()
         if (
             principal.session_id in getattr(self.config, "allowed_sessions", [])
@@ -979,6 +1032,7 @@ class ReminderPlugin(BasePlugin):
             ),
             restart_autonomy=self._start_autonomous_jobs,
             can_publish_action=self._can_publish_action,
+            allow_self_check=self._checks().permits_record,
         )
 
     async def _restore_jobs(self):
@@ -1016,13 +1070,7 @@ class ReminderPlugin(BasePlugin):
             raise ValueError(f"Failed to get adapter: {adapter_name}")
 
         group = Group(group_id=target_id) if session_type == "gm" else None
-        adapter_config = getattr(adapter, "config", {}) or {}
-        self_id = str(
-            adapter_config.get("self_id")
-            or adapter_config.get("bot_pid")
-            or getattr(adapter, "self_id", "")
-            or "unknown"
-        )
+        self_id = adapter_self_id(adapter)
         if principal_kind is PrincipalKind.BOT:
             resolved_principal_id = principal_id or build_bot_principal_id(adapter_name, self_id)
             sender_id = self_id
@@ -1052,6 +1100,28 @@ class ReminderPlugin(BasePlugin):
             EventOrigin.AUTONOMY_RANDOM_CHECK: "随机自主检查",
         }.get(origin, "调度事件")
         notice_chain = MessageChain([Text(f"[{event_label}｜系统触发]\n"), *chain])
+        if CAPABILITY in (capabilities or ()):
+            checks = self._checks()
+            resolve = getattr(getattr(self.ctx, "session_mgr", None), "resolve_session", None)
+            target = (await resolve(session, include_content=False) if callable(resolve)
+                      else Session(adapter_name, session_type, target_id))
+            if (checks.closed or not delivery_id or capabilities != {CAPABILITY}
+                    or target.sid != session
+                    or delegated_owner_id != build_bot_principal_id(adapter_name, self_id)):
+                raise ValueError("Invalid self check identity")
+            # Keep the very same event throughout the queue so unload can stop it.
+            batch = KiraMessageBatchEvent(
+                supported_elements=["text"], timestamp=cur_time, adapter=adapter.info,
+                session=target,
+                messages=[KiraIMMessage(
+                    timestamp=cur_time, sender=User(user_id=self_id, nickname="KiraAI"),
+                    group=group, message_id="system_message", self_id=self_id,
+                    is_notice=True, is_mentioned=True, chain=notice_chain, extra=envelope,
+                )],
+            )
+            checks.track(batch, delivery_id)
+            await self.ctx.event_bus.publish(batch)
+            return
         elements = getattr(adapter, "supported_elements", None)
         if elements is None and callable(getattr(adapter, "get_capability", None)):
             # Older hosts expose only message_types. Keep imports optional there.

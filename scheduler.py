@@ -18,6 +18,7 @@ from core.chat.message_utils import MessageChain
 from .identity import EventOrigin, PrincipalKind
 from .delivery import DeliveryTracker
 from .job_sync import inactive, schedule_key
+from .self_check import CAPABILITY, is_self_check
 from .storage import ReminderStorage
 from .time_utils import get_local_now, parse_time_string
 
@@ -81,6 +82,7 @@ class ReminderScheduler:
         allow_followup: Callable[[str, str], Any],
         restart_autonomy: Callable[[], Any],
         can_publish_action: Callable[[str, dict], bool],
+        allow_self_check: Callable[[str, dict], bool] | None = None,
     ) -> None:
         self._storage = storage
         self._delivery = delivery
@@ -94,6 +96,7 @@ class ReminderScheduler:
         self._allow_followup = allow_followup
         self._restart_autonomy = restart_autonomy
         self._can_publish_action = can_publish_action
+        self._allow_self_check = allow_self_check
 
     async def health_check_loop(self) -> None:
         try:
@@ -139,6 +142,9 @@ class ReminderScheduler:
             logger.info(f"[Reminder] 已恢复 {restored} 个提醒任务")
 
     async def _permitted(self, sid: str, reminder: dict) -> bool:
+        if is_self_check(reminder):
+            return (self._allow_self_check is not None and await self._allow_followup(sid, "")
+                    and self._allow_self_check(sid, reminder))
         if self._is_autonomous_reminder(reminder) or reminder.get("owner_type") == PrincipalKind.BOT.value:
             return await self._allow_followup(sid, str(reminder.get("intent_id") or ""))
         return True
@@ -266,9 +272,12 @@ class ReminderScheduler:
                     if owner_type == PrincipalKind.BOT.value:
                         principal_kind = PrincipalKind.BOT
                         principal_id = ""
-                        capabilities = {"intent.manage", "reminder.create", "reminder.action"}
-                        if self._get_autonomy_mode() == "trusted_admin":
-                            capabilities.add("reminder.manage_all")
+                        if is_self_check(reminder):
+                            capabilities = {CAPABILITY}
+                        else:
+                            capabilities = {"intent.manage", "reminder.create", "reminder.action"}
+                            if self._get_autonomy_mode() == "trusted_admin":
+                                capabilities.add("reminder.manage_all")
                         origin = EventOrigin.AUTONOMY_FOLLOWUP_DUE
                     elif owner_type == PrincipalKind.USER.value:
                         principal_kind = PrincipalKind.USER
