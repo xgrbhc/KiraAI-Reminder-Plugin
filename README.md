@@ -10,6 +10,8 @@
 
 版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [v3.5.0 独立复核与下一版计划](docs/REVIEW_2026-12-12_V350.md) 开始。
 
+当前版本继续使用 JSON，安装或更新无需转换历史数据。[SQLite 适配器](docs/SQLITE_ADAPTER.md)仅用于隔离验证。长期计划分组尚无聊天和管理页入口。
+
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
 
