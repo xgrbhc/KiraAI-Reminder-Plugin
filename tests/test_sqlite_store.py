@@ -416,6 +416,37 @@ def test_first_session_failure_preserves_empty_root(tmp_path):
     asyncio.run(run())
 
 
+def test_single_edit_preserves_sibling_and_skips_unrelated_plans(
+    snapshot, tmp_path, monkeypatch
+):
+    async def run():
+        db = await SQLiteStore.create(tmp_path / "edit.db", snapshot=snapshot)
+        with store.sql.transaction(db.path, write=True) as conn:
+            conn.execute("""CREATE TRIGGER keep_rows BEFORE DELETE ON entries
+                    BEGIN SELECT RAISE(ABORT, 'unexpected row removal'); END""")
+            conn.execute("""CREATE TRIGGER keep_sibling BEFORE UPDATE ON entries
+                    WHEN OLD.job_id='sibling' BEGIN SELECT RAISE(ABORT, 'sibling modified'); END""")
+        with monkeypatch.context() as patch:
+
+            def no_scan(*args):
+                pytest.fail("content edit scanned plans")
+
+            patch.setattr(store.sqlite_backup, "validate_plans", no_scan)
+            async with db.reminders.for_session(SID).modify() as doc:
+                doc[SID][0]["extra"] = 1
+            async with db.reminders.for_session(SID).modify() as doc:
+                doc[SID][0]["extra"] = True
+        first, sibling = (await db.reminders.load())[SID]
+        assert first["extra"] is True and sibling == record("sibling")
+        with pytest.raises(store.ReminderStorageError):
+            async with db.reminders.for_session(SID).modify() as doc:
+                doc[SID][0]["owner_adapter_name"] = "Other"
+        assert (await db.reminders.load())[SID] == [first, sibling]
+        await db.close()
+
+    asyncio.run(run())
+
+
 def test_version_and_shape_validation_on_reopen(tmp_path):
     async def run():
         db = await SQLiteStore.create(tmp_path / "wrong.db")

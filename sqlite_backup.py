@@ -19,12 +19,14 @@ _COLUMNS = {
 }
 
 
-def _plan_rows(db):
+def _plan_rows(db, sid=None):
+    where = "" if sid is None else " WHERE sid=?"
+    args = () if sid is None else (sid,)
     return {
         table: [
             dict(zip(columns, row, strict=True))
             for row in db.execute(
-                f"SELECT {','.join(columns)} FROM {table} ORDER BY rowid"
+                f"SELECT {','.join(columns)} FROM {table}{where} ORDER BY rowid", args
             )
         ]
         for table, columns in _COLUMNS.items()
@@ -111,9 +113,9 @@ def read_plans(db: sqlite3.Connection) -> dict:
     return plans
 
 
-def validate_plans(db: sqlite3.Connection) -> None:
+def validate_plans(db: sqlite3.Connection, sid=None) -> None:
     """Check stored links, including owner constraints not covered by SQLite foreign keys."""
-    read_plans(db)
+    _check_against_db(db, _plan_rows(db, sid))
 
 
 def insert_plans(db: sqlite3.Connection, plans: dict) -> None:

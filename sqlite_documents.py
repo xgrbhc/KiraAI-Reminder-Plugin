@@ -9,6 +9,7 @@ from . import offline_store, plan_preview, sqlite_backup
 from .offline_store import (
     AUTONOMY,
     FILES,
+    REMINDERS,
     _encode,
     _export,
     _job_key,
@@ -156,6 +157,16 @@ def _write_session(db, name, sid, value, position):
 
 def replace(db, name, before, after, sid=None):
     """Touch changed sessions only. Defer references until their final job keys exist."""
+    if (
+        name == REMINDERS
+        and sid is not None
+        and before.keys() == {sid}
+        and isinstance(after, dict)
+        and after.keys() == {sid}
+    ):
+        result = _update_in_place(db, sid, before[sid], after[sid])
+        if result is not None:
+            return result
     raw = _encode(after)
     if raw == _encode(before):
         return False
@@ -215,19 +226,69 @@ def replace(db, name, before, after, sid=None):
     return True
 
 
-def reconcile_members(db):
+def _update_in_place(db, sid, before, after):
+    """Keep position and keys stable. Structural changes use full document validation."""
+    if (
+        not isinstance(after, list)
+        or len(before) != len(after)
+        or any(
+            not isinstance(new, dict)
+            or not isinstance(old.get("job_id"), str)
+            or not old["job_id"]
+            or old["job_id"] != new.get("job_id")
+            for old, new in zip(before, after, strict=True)
+        )
+    ):
+        return None
+    changed, records = [], []
+    # Compare canonical JSON, preserving key order and distinctions such as 1 vs true.
+    for old, new in zip(before, after, strict=True):
+        raw = _encode(new)
+        if raw != _encode(old):
+            changed.append((raw, REMINDERS, sid, old["job_id"]))
+            records.append(new)
+    if not changed:
+        return False
+    if _parse(REMINDERS, _encode({sid: records}).encode()) != {sid: records}:
+        raise ReminderStorageError("状态含无法无损保存的字段")
+    cursor = db.executemany(
+        "UPDATE entries SET payload=? WHERE document=? AND sid=? AND job_id=?", changed
+    )
+    if cursor.rowcount != len(changed):
+        raise ReminderStorageError("任务索引不一致")
+    return True
+
+
+def reconcile_members(db, before, after, sid):
     """Unlink deleted jobs. A surviving job cannot silently change its plan owner."""
-    removed = db.execute("""
+    if sid is not None:
+        old, new = before.get(sid, []), after.get(sid, [])
+        # Content-only edits cannot affect previously verified links.
+        if len(old) == len(new) and all(
+            a.get("job_id") == b.get("job_id")
+            and a.get("owner_type") == b.get("owner_type")
+            and a.get("owner_id") == b.get("owner_id")
+            and a.get("owner_adapter_name") == b.get("owner_adapter_name")
+            and ("owner_adapter_name" in a) == ("owner_adapter_name" in b)
+            for a, b in zip(old, new, strict=True)
+        ):
+            return []
+    where = "" if sid is None else " AND m.sid=?"
+    removed = db.execute(
+        """
         SELECT m.rowid,m.sid,m.plan_id,m.job_id FROM members m
         LEFT JOIN entries e ON (m.document,m.sid,m.job_id)=(e.document,e.sid,e.job_id)
         WHERE e.job_id IS NULL
-    """).fetchall()
+    """
+        + where,
+        () if sid is None else (sid,),
+    ).fetchall()
     db.executemany("DELETE FROM members WHERE rowid=?", ((row[0],) for row in removed))
     db.executemany(
         "UPDATE plans SET revision=revision+1 WHERE sid=? AND id=?",
         {(sid, pid) for _, sid, pid, _ in removed},
     )
-    sqlite_backup.validate_plans(db)
+    sqlite_backup.validate_plans(db, sid)
     return removed
 
 

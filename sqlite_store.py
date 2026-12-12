@@ -197,7 +197,11 @@ class SQLiteStore:
             }
             if not changed:
                 return version, False, []
-            removed = sql.reconcile_members(db) if REMINDERS in changed else []
+            removed = (
+                sql.reconcile_members(db, old[REMINDERS], new[REMINDERS], sid)
+                if REMINDERS in changed
+                else []
+            )
             pending = sync and REMINDERS in changed
             db.execute(
                 "UPDATE store_state SET version=version+1,pending=?",
