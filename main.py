@@ -147,6 +147,20 @@ class ReminderPlugin(BasePlugin):
         return migrated
 
     async def initialize(self):
+        backend = getattr(self._storage, "backend", None)
+        if backend is None:
+            return await self._initialize_services()
+        await backend.claim_scheduler(self)
+        try:
+            await self._initialize_services()
+        except BaseException:
+            # A queued shutdown must finish before the next owner can rebuild jobs.
+            await asyncio.sleep(0)
+            if not self._scheduler or not self._scheduler.running:
+                await backend.release_scheduler(self)
+            raise
+
+    async def _initialize_services(self):
         if hasattr(self, "_self_checks"):
             self._self_checks.close()
         self._self_checks = SelfChecks(self)
@@ -204,6 +218,9 @@ class ReminderPlugin(BasePlugin):
         self._source_resolver().reset()
         self._confirmation_routes().pending.reset()
 
+        backend = getattr(getattr(self, "_storage", None), "backend", None)
+        if backend is not None and (not self._scheduler or not self._scheduler.running):
+            await backend.release_scheduler(self, retire=True)
         logger.info("[Reminder] 插件已终止")
 
     # ──────── 内部调度辅助 ────────

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -16,6 +17,27 @@ from .state_validation import ReminderStorageError, ScheduleRollbackError
 
 class Conflict(ReminderStorageError):
     """The selected snapshot has been superseded or scheduling is unresolved."""
+
+
+def _lock_file(path):
+    # Keep a stable sidecar inode. The OS releases the lock even on process exit.
+    if path.stat().st_nlink != 1:
+        raise Conflict("数据库存在硬链接，不能保证单实例调度")
+    handle = path.with_name(path.name + ".scheduler.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        handle.close()
+        raise Conflict("无法独占 SQLite 调度，请检查其他实例或文件权限") from error
+    return handle
 
 
 @dataclass
@@ -59,6 +81,8 @@ class SQLiteStore:
         self._recovering = False
         self._version = None
         self._closed = False
+        self._lease = None
+        self._scheduler_owner = None
         self.reminders = Document(self, REMINDERS)
         self.autonomy = Document(self, AUTONOMY)
         self.deliveries = Document(self, sql.DELIVERIES)
@@ -72,7 +96,7 @@ class SQLiteStore:
 
     @classmethod
     async def open(cls, path):
-        path = Path(path).absolute()
+        path = await asyncio.to_thread(Path(path).resolve)
         await _drain(asyncio.to_thread(sql.check, path))
         return cls(path)
 
@@ -80,7 +104,48 @@ class SQLiteStore:
         if self._owner is asyncio.current_task():
             raise RuntimeError("不能在当前事务内关闭存储")
         async with self._lock:
+            if self._scheduler_owner is not None:
+                raise Conflict("请先停用当前调度器")
             self._closed = True
+
+    def _acquire(self):
+        self._lease = _lock_file(self.path)
+
+    def _release(self):
+        if self._lease is not None:
+            self._lease.close()
+            self._lease = None
+
+    async def claim_scheduler(self, owner):
+        """Acquire before migrations, keeping the lease across health restarts."""
+        async with self._scope():
+            if owner is None or self._lease is not None:
+                raise Conflict("当前实例已持有调度权或正在提交")
+            try:
+                await _drain(asyncio.to_thread(self._acquire))
+            except BaseException:
+                self._release()
+                raise
+            self._scheduler_owner = owner
+
+    async def release_scheduler(self, owner, *, retire=False):
+        async with self._lock:
+            if owner is not None and self._scheduler_owner is owner:
+                self._release()
+                self._scheduler_owner = None
+                self._closed = retire
+
+    @asynccontextmanager
+    async def _writer(self):
+        # Offline editors also participate, without reserving during optimistic reads.
+        if self._lease is not None:
+            yield
+            return
+        try:
+            await _drain(asyncio.to_thread(self._acquire))
+            yield
+        finally:
+            self._release()
 
     @asynccontextmanager
     async def _scope(self):
@@ -199,9 +264,10 @@ class SQLiteStore:
             self._version = version
             yield data
             if edit:
-                self._version = await _drain(
-                    self._commit(version, before, data, sid, after_save)
-                )
+                async with self._writer():
+                    self._version = await _drain(
+                        self._commit(version, before, data, sid, after_save)
+                    )
 
     @asynccontextmanager
     async def session(self, sid: str, *, edit=False, after_save=None):
@@ -254,7 +320,7 @@ class SQLiteStore:
 
     async def restore(self, rebuild):
         """Rebuild under exclusive startup ownership, retaining the marker on any failure."""
-        async with self._scope():
+        async with self._scope(), self._writer():
             self._version = await _drain(asyncio.to_thread(self._begin_restore))
             self._recovering = True
             try:
