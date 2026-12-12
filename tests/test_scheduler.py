@@ -117,6 +117,8 @@ def test_health_check_restarts_stopped_scheduler_once(reminder_main, tmp_path: P
     plugin._storage = reminder_main.ReminderStorage(tmp_path / "reminders.json")
     attach_delivery(plugin, reminder_main, tmp_path)
     plugin._scheduler = RestartableScheduler()
+    plugin._autonomy_storage = reminder_main.ReminderStorage(tmp_path / "autonomous_state.json")
+    plugin.config = reminder_main.ReminderConfig()
     sleep_calls = 0
 
     async def stop_after_restart(_seconds):
@@ -137,7 +139,7 @@ def test_one_time_delivery_waits_for_model_receipt(reminder_main, tmp_path: Path
         plugin._storage = reminder_main.ReminderStorage(tmp_path / "reminders.json")
         attach_delivery(plugin, reminder_main, tmp_path)
         plugin._fire_semaphore = asyncio.Semaphore(3)
-        plugin.config = SimpleNamespace(autonomy_mode="plan_only")
+        plugin.config = reminder_main.ReminderConfig(action_policy="all")
         plugin._is_autonomous_reminder = lambda _record: False
         published = []
 
@@ -151,6 +153,7 @@ def test_one_time_delivery_waits_for_model_receipt(reminder_main, tmp_path: Path
             "repeat": "none", "category": "work", "action": "do something",
             "owner_type": "user", "owner_id": "10001",
         }
+        record["time"] = "2000-01-01 10:00"
         await plugin._storage.save({sid: [record]})
         await plugin._fire_reminder(sid, record)
         assert len(published) == 1
@@ -194,6 +197,7 @@ def test_delivery_retries_three_times_and_records_failure(reminder_main, tmp_pat
         plugin._publish_immediate_notice = publish
         sid = "qq:dm:10001"
         record = {"job_id": "job-1", "content": "test", "repeat": "none"}
+        record["time"] = "2000-01-01 10:00"
         await plugin._storage.save({sid: [record]})
         await plugin._fire_reminder(sid, record)
         stored = (await plugin._storage.load())[sid][0]
@@ -210,7 +214,11 @@ def test_autonomous_followup_delivery_keeps_bot_identity(reminder_main, tmp_path
         plugin._storage = reminder_main.ReminderStorage(tmp_path / "reminders.json")
         attach_delivery(plugin, reminder_main, tmp_path)
         plugin._fire_semaphore = asyncio.Semaphore(3)
-        plugin.config = SimpleNamespace(autonomy_mode="trusted_admin")
+        plugin.config = reminder_main.ReminderConfig(
+            autonomy_enabled=True, allowed_sessions=["qq:dm:10001"], autonomy_mode="trusted_admin",
+        )
+        plugin._autonomy_storage = reminder_main.ReminderStorage(tmp_path / "autonomous_state.json")
+        await plugin._autonomy_storage.save({"sessions": {"qq:dm:10001": {"intents": [{"id": "intent-1"}]}}})
         plugin._is_autonomous_reminder = lambda _record: True
         plugin._build_autonomous_notice_text = lambda **_kwargs: "internal follow-up"
         marked = []
@@ -229,6 +237,7 @@ def test_autonomous_followup_delivery_keeps_bot_identity(reminder_main, tmp_path
             "job_id": "job-1", "content": "follow up", "repeat": "none",
             "owner_type": "bot", "owner_id": "10001", "intent_id": "intent-1",
         }
+        record["time"] = "2000-01-01 10:00"
         await plugin._storage.save({sid: [record]})
         await plugin._fire_reminder(sid, record)
         assert published[0]["chain"][0].text == "internal follow-up"

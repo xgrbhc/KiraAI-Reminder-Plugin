@@ -95,14 +95,11 @@ def test_provider_exception_keeps_synthetic_response_unconfirmed(reminder_main, 
     asyncio.run(run())
 
 
-def test_core_provider_failure_hook_order_keeps_delivery_unconfirmed(
-    reminder_main, tmp_path: Path, monkeypatch
-):
+@pytest.mark.parametrize("scenario", ["exception", "error_status", "fallback"])
+def test_host_agent_delivery_receipts(reminder_main, tmp_path, monkeypatch, scenario):
     from core.agent.agent_executor import AgentExecutionContext, AgentExecutor
-    try:
-        from core.plugin.handlers import EventHandler, EventType, Priority, event_handler_reg
-    except ModuleNotFoundError:
-        from core.plugin.plugin_handlers import EventHandler, EventType, Priority, event_handler_reg
+    from core.agent.config import AgentExecutionConfig
+    from core.plugin.handlers import EventHandler, EventType, Priority, event_handler_reg
     from core.provider import LLMRequest, ProviderAPIError
 
     async def run():
@@ -120,25 +117,33 @@ def test_core_provider_failure_hook_order_keeps_delivery_unconfirmed(
                 EventHandler(EventType.ON_LLM_RESPONSE, Priority.HIGH, plugin.acknowledge_delivery)
             ],
         }
-        monkeypatch.setattr(
-            event_handler_reg, "get_handlers",
-            lambda event_type: handlers.get(event_type, []),
-        )
+        monkeypatch.setattr(event_handler_reg, "get_handlers", lambda event_type: handlers.get(event_type, []))
 
-        async def failed_chat(_request):
+        async def primary(_request):
+            if scenario == "error_status":
+                return reminder_main.LLMResponse("offline", status="error")
             raise ProviderAPIError("offline")
 
-        model = SimpleNamespace(
-            model=SimpleNamespace(provider_name="test", model_id="test", model_name="test"),
-            chat=failed_chat,
+        async def fallback(_request):
+            return reminder_main.LLMResponse("")
+
+        models = [
+            SimpleNamespace(
+                model=SimpleNamespace(provider_name="test", model_id=chat.__name__, model_name=chat.__name__),
+                chat=chat,
+            )
+            for chat in ([primary, fallback] if scenario == "fallback" else [primary])
+        ]
+        executor = AgentExecutor(
+            models, context=AgentExecutionContext(event=event),
+            request=LLMRequest(messages=[]), config=AgentExecutionConfig(max_steps=1),
         )
-        context = AgentExecutionContext(
-            event=event, request=LLMRequest(messages=[]), new_messages=[], model_group=[model]
-        )
-        results = [step async for step in AgentExecutor(None).run(context, max_steps=1)]
-        assert results[0].state == "error"
-        assert (await plugin._delivery_storage.load())[SID][0]["status"] == "unconfirmed"
-        assert (await plugin._storage.load())[SID] == [record]
+        results = [step async for step in executor.run()]
+        success = scenario == "fallback"
+        assert results[0].state == ("success" if success else "error")
+        receipt = (await plugin._delivery_storage.load())[SID][0]
+        assert receipt["status"] == ("llm_received" if success else "unconfirmed")
+        assert (await plugin._storage.load())[SID] == ([] if success else [record])
 
     asyncio.run(run())
 
@@ -174,57 +179,6 @@ def test_transient_failure_to_record_provider_error_cannot_confirm_delivery(
         await plugin.acknowledge_delivery(event, reminder_main.LLMResponse("[ProviderError]"))
         assert (await plugin._delivery_storage.load())[SID][0]["status"] == "unconfirmed"
         assert (await plugin._storage.load())[SID] == [record]
-
-    asyncio.run(run())
-
-
-def test_core_model_fallback_success_confirms_delivery(reminder_main, tmp_path: Path, monkeypatch):
-    from core.agent.agent_executor import AgentExecutionContext, AgentExecutor
-    try:
-        from core.plugin.handlers import EventHandler, EventType, Priority, event_handler_reg
-    except ModuleNotFoundError:
-        from core.plugin.plugin_handlers import EventHandler, EventType, Priority, event_handler_reg
-    from core.provider import LLMRequest, ProviderAPIError
-
-    async def run():
-        plugin = _plugin(reminder_main, tmp_path)
-        record = _record()
-        await plugin._storage.save({SID: [record]})
-        delivery_id = await plugin._delivery.begin(SID, record)
-        event = _event(plugin, reminder_main, delivery_id)
-        event.is_stopped = False
-        handlers = {
-            EventType.ON_EXCEPTION: [
-                EventHandler(EventType.ON_EXCEPTION, Priority.HIGH, plugin.observe_provider_failure)
-            ],
-            EventType.ON_LLM_RESPONSE: [
-                EventHandler(EventType.ON_LLM_RESPONSE, Priority.HIGH, plugin.acknowledge_delivery)
-            ],
-        }
-        monkeypatch.setattr(
-            event_handler_reg, "get_handlers",
-            lambda event_type: handlers.get(event_type, []),
-        )
-
-        async def failed_chat(_request):
-            raise ProviderAPIError("primary unavailable")
-
-        async def normal_chat(_request):
-            return reminder_main.LLMResponse("")
-
-        models = [
-            SimpleNamespace(
-                model=SimpleNamespace(provider_name="test", model_id=name, model_name=name), chat=chat
-            )
-            for name, chat in (("primary", failed_chat), ("fallback", normal_chat))
-        ]
-        context = AgentExecutionContext(
-            event=event, request=LLMRequest(messages=[]), new_messages=[], model_group=models
-        )
-        results = [step async for step in AgentExecutor(None).run(context, max_steps=1)]
-        assert results[0].state == "success"
-        assert (await plugin._delivery_storage.load())[SID][0]["status"] == "llm_received"
-        assert (await plugin._storage.load())[SID] == []
 
     asyncio.run(run())
 

@@ -61,6 +61,7 @@ class PrincipalContext:
     trusted: bool = False
     delegated_owner_id: str = ""
     delivery_id: str = ""
+    intent_id: str = ""
     adapter_name: str = ""
 
     @property
@@ -200,6 +201,7 @@ class IdentityResolver:
         capabilities: Iterable[str] = (),
         delegated_owner_id: str = "",
         delivery_id: str = "",
+        intent_id: str = "",
     ) -> dict[str, dict[str, Any]]:
         return {
             ENVELOPE_NAMESPACE: {
@@ -208,6 +210,7 @@ class IdentityResolver:
                 "principal_id": str(principal_id),
                 "delegated_owner_id": str(delegated_owner_id or ""),
                 "delivery_id": str(delivery_id or ""),
+                "intent_id": str(intent_id or ""),
                 "capabilities": sorted({str(item) for item in capabilities if str(item)}),
                 "nonce": self._process_secret,
             }
@@ -246,6 +249,7 @@ class IdentityResolver:
                     trusted=True,
                     delegated_owner_id=str(payload.get("delegated_owner_id") or ""),
                     delivery_id=str(payload.get("delivery_id") or ""),
+                    intent_id=str(payload.get("intent_id") or ""),
                     adapter_name=event_adapter_name(event),
                 )
 

@@ -24,7 +24,7 @@ class MockDelivery:
         self.issues = []
         self.reconciled = 0
 
-    async def reconcile(self):
+    async def reconcile(self, *, session_id):
         self.reconciled += 1
 
     async def list_issues(self, *_args):

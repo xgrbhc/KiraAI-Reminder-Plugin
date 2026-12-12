@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -36,6 +37,19 @@ def write_json_atomic(path: Path, data: dict, *, indent: int = 2) -> None:
             os.unlink(tmp_path)
 
 
+def validate_records(data: dict, filename: str) -> None:
+    """Keep legacy fields optional while protecting the session containers."""
+    for sid, records in data.items():
+        if not isinstance(records, list):
+            raise ReminderStorageError(f"{filename} 会话 {sid!r} 必须为列表")
+        for index, record in enumerate(records):
+            if not isinstance(record, dict):
+                raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项必须为对象")
+            if (filename == "delivery_state.json" and "reminder" in record
+                    and not isinstance(record["reminder"], dict)):
+                raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项提醒快照必须为对象")
+
+
 class ReminderStorage:
     """Serialize reminder data with an asyncio lock and atomic writes."""
 
@@ -44,6 +58,8 @@ class ReminderStorage:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = asyncio.Lock()
         self._validator = validator
+        if validator is None and path.name in {"reminders.json", "delivery_state.json"}:
+            self._validator = lambda data: validate_records(data, path.name)
 
     def _unsafe_load(self) -> Dict[str, List[Dict]]:
         try:
@@ -122,3 +138,77 @@ class ReminderStorage:
                             "调度更新失败，数据回滚也失败，请检查数据和日志后重载插件"
                         ) from error
                     raise
+
+
+def _digest(data: dict) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+async def recover_followup_commit(autonomy: ReminderStorage, reminders: ReminderStorage) -> None:
+    """Resolve an interrupted pair before migration or scheduler startup."""
+    journal = ReminderStorage(reminders.path.with_name("followup_pending.json"))
+    if not journal.path.exists():
+        return
+    async with autonomy.read() as state, reminders.read() as records:
+        pending = await journal.load()
+        old = pending.get("previous")
+        if not isinstance(old, dict) or _digest(old) != pending.get("before_records"):
+            raise ReminderStorageError("跟进恢复记录损坏，请核对 followup_pending.json")
+        state_hash, records_hash = _digest(state), _digest(records)
+        if state_hash == pending.get("before_state") and records_hash == pending.get("after_records"):
+            # The first replacement reached disk but the intent did not.
+            reminders._unsafe_save(old)
+        elif (state_hash, records_hash) not in {
+            (pending.get("before_state"), pending.get("before_records")),
+            (pending.get("after_state"), pending.get("after_records")),
+        }:
+            raise ReminderStorageError("跟进数据与恢复记录冲突，已保留原文件，请人工核对")
+        journal.path.unlink()
+
+
+@asynccontextmanager
+async def modify_followups(autonomy: ReminderStorage, reminders: ReminderStorage, after_save):
+    """Commit both documents under one lock order, then apply synchronous job changes."""
+    async with autonomy.read() as state, reminders.read() as records:
+        journal = reminders.path.with_name("followup_pending.json")
+        if journal.exists():
+            raise ReminderStorageError("上次跟进写入尚未恢复，请重载插件")
+        old_state, old_records = copy.deepcopy(state), copy.deepcopy(records)
+        yield state, records
+        if records == old_records:
+            if state != old_state:
+                autonomy._unsafe_save(state)
+            return
+
+        paired = state != old_state
+        if paired:
+            write_json_atomic(journal, {
+                "previous": old_records,
+                "before_records": _digest(old_records), "after_records": _digest(records),
+                "before_state": _digest(old_state), "after_state": _digest(state),
+            })
+        records_saved = state_saved = False
+        try:
+            reminders._unsafe_save(records)
+            records_saved = True
+            if paired:
+                autonomy._unsafe_save(state)
+                state_saved = True
+            after_save(old_records, records)
+        except Exception as error:
+            try:
+                if state_saved:
+                    autonomy._unsafe_save(old_state)
+                if records_saved:
+                    reminders._unsafe_save(old_records)
+                if paired:
+                    journal.unlink()
+            except Exception as rollback_error:
+                logger.error(f"[Reminder] Follow-up rollback failed: {rollback_error}")
+                raise ReminderStorageError("跟进数据回滚未完成，请检查日志后重载插件") from error
+            raise
+        if paired:
+            try:
+                journal.unlink()
+            except OSError as error:
+                logger.error(f"[Reminder] 跟进已提交，恢复记录未清理，请重载插件: {error}")

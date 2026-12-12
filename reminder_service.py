@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 import time
 import uuid
+from dataclasses import dataclass
 from collections.abc import Callable, Collection
 from typing import Any
 
 from core.plugin import logger
 
 from .identity import PrincipalContext, PrincipalKind
-from .job_sync import reminder_job_commit
+from .job_sync import reminder_job_commit, schedule_key
 from .permissions import ReminderOperation, can_manage_reminder
 from .scheduler import reminder_schedule_info
 from .storage import ReminderStorage
@@ -24,6 +25,21 @@ from .time_utils import (
 
 _CONFIRM_TTL = 300
 _MAX_PENDING_TOKENS = 100
+
+
+@dataclass(frozen=True)
+class MutationResult:
+    """Keep response codes independent of user-provided text."""
+    code: str
+    message: str
+    confirm_token: str = ""
+
+    def as_response(self) -> dict:
+        response = {"status": "ok" if self.code == "ok" else "error",
+                    "code": self.code, "msg": self.message}
+        if self.confirm_token:
+            response["confirm_token"] = self.confirm_token
+        return response
 
 
 class ReminderService:
@@ -69,6 +85,16 @@ class ReminderService:
             sid, add_job=self._add_job, remove_job=self._remove_job,
             get_scheduler=self._get_scheduler,
         )
+
+    def _edit_action(self, event: Any, record: dict, action: str) -> None:
+        if action:
+            actor = self._get_principal(event)
+            record["action_author"] = {
+                "type": actor.kind.value, "id": actor.principal_id, "adapter": actor.adapter_scope,
+            }
+        else:
+            record.pop("action_author", None)
+        record["action"] = action
 
     def _cleanup_tokens(self) -> None:
         now = time.time()
@@ -119,7 +145,7 @@ class ReminderService:
             if repeat == "interval":
                 if not interval_minutes:
                     return "❌ 间隔提醒需要指定 interval_minutes"
-                if not (1 <= interval_minutes <= 1440):
+                if type(interval_minutes) is not int or not (1 <= interval_minutes <= 1440):
                     return "❌ 间隔时间必须在 1~1440 分钟之间"
             try:
                 start_time = parse_time_string(time)
@@ -255,20 +281,20 @@ class ReminderService:
 
     async def delete_reminder(
         self, event: Any, job_id: str = "", delete_batch: bool = False
-    ) -> str:
+    ) -> MutationResult:
         try:
             self._cleanup_tokens()
             sid = self._get_sid(event)
             async with self._storage.modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 if not reminders:
-                    return "当前没有待办"
+                    return MutationResult("not_found", "当前没有待办")
                 reminder = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if reminder is None:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
 
                 if not self._check_permission(event, reminder, ReminderOperation.DELETE):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {reminder.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {reminder.get('creator_name', '未知')})")
 
                 batch_id = reminder.get("random_batch_id")
                 targets = ([r for r in reminders if r.get("random_batch_id") == batch_id]
@@ -277,35 +303,37 @@ class ReminderService:
                     not self._check_permission(event, target, ReminderOperation.DELETE)
                     for target in targets
                 ):
-                    return "❌ 权限拒绝：批次中包含当前主体无权删除的任务。"
+                    return MutationResult("forbidden", "❌ 权限拒绝：批次中包含当前主体无权删除的任务。")
                 if any(r.get("important") for r in targets) and not self._confirmed_delete:
                     job_ids = [r["job_id"] for r in targets if "job_id" in r]
                     token = self._create_token(event, sid, job_ids, reminder["content"])
                     self._pending[token]["targets"] = copy.deepcopy(targets)
                     self._pending[token]["batch_id"] = batch_id if delete_batch else None
-                    return (f"注意: 「{reminder['content']}」是重要提醒\n"
-                            f"请确认删除令牌: {token}")
+                    return MutationResult(
+                        "confirmation_required", f"注意: 「{reminder['content']}」是重要提醒\n"
+                        f"请确认删除令牌: {token}", token,
+                    )
 
                 if delete_batch and batch_id:
                     data[sid] = [r for r in reminders if r.get("random_batch_id") != batch_id]
-                    return f"已批量删除: {reminder['content']} (共{len(targets)}项)"
+                    return MutationResult("ok", f"已批量删除: {reminder['content']} (共{len(targets)}项)")
 
                 data[sid] = [r for r in reminders if r.get("job_id") != job_id]
-                return f"已删除: {reminder['content']}"
+                return MutationResult("ok", f"已删除: {reminder['content']}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
-    async def confirm_delete_reminder(self, event: Any, confirm_token: str = "") -> str:
+    async def confirm_delete_reminder(self, event: Any, confirm_token: str = "") -> MutationResult:
         try:
             self._cleanup_tokens()
             pending = self._pending.get(confirm_token)
-            if not pending:
-                return "令牌无效或已过期"
+            if not pending or pending["session_id"] != self._get_sid(event):
+                return MutationResult("invalid_token", "令牌无效或已过期")
             principal = self._get_principal(event)
             if not (principal.trusted and principal.kind is PrincipalKind.WEB) and not self._confirmed_delete:
-                return "❌ 重要删除需要对应用户的真实确认"
+                return MutationResult("forbidden", "❌ 重要删除需要对应用户的真实确认")
             if pending.get("actor_key") != principal.actor_key and not self._is_admin_user(event):
-                return "❌ 权限拒绝：确认令牌不属于当前主体。"
+                return MutationResult("forbidden", "❌ 权限拒绝：确认令牌不属于当前主体。")
             sid, job_ids, content = pending["session_id"], pending["job_ids"], pending["content"]
             async with self._storage.modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
@@ -315,7 +343,7 @@ class ReminderService:
                         or ("targets" in pending and targets != pending["targets"])
                         or (batch_id and [r for r in reminders if r.get("random_batch_id") == batch_id] != targets)):
                     self._pending.pop(confirm_token, None)
-                    return "❌ 目标提醒已变化或不存在，请重新查询并确认"
+                    return MutationResult("conflict", "❌ 目标提醒已变化或不存在，请重新查询并确认")
                 if any(
                     not can_manage_reminder(
                         principal,
@@ -326,92 +354,94 @@ class ReminderService:
                     )
                     for reminder in targets
                 ):
-                    return "❌ 权限拒绝：当前主体无权删除目标提醒。"
+                    return MutationResult("forbidden", "❌ 权限拒绝：当前主体无权删除目标提醒。")
                 before = len(reminders)
                 data[sid] = [r for r in reminders if r.get("job_id") not in job_ids]
                 deleted = before - len(data[sid])
             del self._pending[confirm_token]
             suffix = f" (共{deleted}项)" if deleted > 1 else ""
-            return f"已删除: {content}{suffix}"
+            return MutationResult("ok", f"已删除: {content}{suffix}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
-    async def mark_reminder_important(self, event: Any, job_id: str = "") -> str:
+    async def mark_reminder_important(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
             async with self._storage.modify() as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
                 if not self._check_permission(event, r, ReminderOperation.MARK_IMPORTANT):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if r.get("important"):
-                    return f"已设为重要: {r['content']}"
+                    return MutationResult("ok", f"已设为重要: {r['content']}")
                 r["important"] = True
-                return f"设为重要: {r['content']}"
+                return MutationResult("ok", f"设为重要: {r['content']}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
-    async def unmark_reminder_important(self, event: Any, job_id: str = "") -> str:
+    async def unmark_reminder_important(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
             async with self._storage.modify() as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
                 if not self._check_permission(event, r, ReminderOperation.MARK_IMPORTANT):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if not r.get("important"):
-                    return f"并非重要提醒: {r['content']}"
+                    return MutationResult("ok", f"并非重要提醒: {r['content']}")
                 principal = self._get_principal(event)
                 if not (principal.trusted and principal.kind is PrincipalKind.WEB) and not self._confirmed_delete:
-                    return "❌ 取消重要标记需要对应用户的真实确认"
+                    return MutationResult("forbidden", "❌ 取消重要标记需要对应用户的真实确认")
                 r["important"] = False
-                return f"取消重要标记: {r['content']}"
+                return MutationResult("ok", f"取消重要标记: {r['content']}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
-    async def pause_reminder(self, event: Any, job_id: str = "") -> str:
+    async def pause_reminder(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
             async with self._storage.modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
                 if not self._check_permission(event, r, ReminderOperation.PAUSE):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if r.get("paused"):
-                    return f"已经暂停: {r['content']}"
+                    return MutationResult("ok", f"已经暂停: {r['content']}")
                 r["paused"] = True
-                return f"已暂停: {r['content']}"
+                r["schedule_revision"] = uuid.uuid4().hex
+                return MutationResult("ok", f"已暂停: {r['content']}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
-    async def resume_reminder(self, event: Any, job_id: str = "") -> str:
+    async def resume_reminder(self, event: Any, job_id: str = "") -> MutationResult:
         try:
             sid = self._get_sid(event)
             async with self._storage.modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r = next((r for r in reminders if r.get("job_id") == job_id), None)
                 if r is None:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
                 if not self._check_permission(event, r, ReminderOperation.RESUME):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if not r.get("paused"):
-                    return f"已经处于活动状态: {r['content']}"
+                    return MutationResult("ok", f"已经处于活动状态: {r['content']}")
 
                 if r.get("repeat", "none") == "none":
                     trigger_time = parse_time_string(r["time"])
                     if trigger_time <= get_local_now():
-                        return f"已过期，无法恢复: {r['content']}"
+                        return MutationResult("validation", f"已过期，无法恢复: {r['content']}")
 
                 r["paused"] = False
-                return f"已恢复: {r['content']}"
+                r["schedule_revision"] = uuid.uuid4().hex
+                return MutationResult("ok", f"已恢复: {r['content']}")
         except Exception as e:
-            return f"出错: {e}"
+            return MutationResult("unavailable", f"出错: {e}")
 
     async def edit_reminder(
         self,
@@ -424,7 +454,7 @@ class ReminderService:
         category: str | None = None,
         action: str | None = None,
         edit_batch: bool = False,
-    ) -> str:
+    ) -> MutationResult:
         try:
             sid = self._get_sid(event)
 
@@ -434,79 +464,86 @@ class ReminderService:
                 try:
                     new_start_time = parse_time_string(new_time_str)
                 except ValueError:
-                    return "时间格式需为 YYYY-MM-DD HH:MM"
+                    return MutationResult("validation", "时间格式需为 YYYY-MM-DD HH:MM")
 
             async with self._storage.modify(after_save=self._job_commit(sid)) as data:
                 reminders = data.get(sid, [])
                 r_index = next((i for i, rv in enumerate(reminders) if rv.get("job_id") == job_id), -1)
                 if r_index == -1:
-                    return f"找不到任务: {job_id}"
+                    return MutationResult("not_found", f"找不到任务: {job_id}")
 
                 r = reminders[r_index]
                 if not self._check_permission(event, r, ReminderOperation.EDIT):
-                    return f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})"
+                    return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 allowed, reason = self._check_action_permission(event, action)
                 if not allowed:
-                    return reason
+                    return MutationResult("forbidden", reason)
 
                 if type(edit_batch) is not bool:
-                    return "修改范围无效"
+                    return MutationResult("validation", "修改范围无效")
                 if r.get("is_random"):
                     if any(value is not None for value in (time, repeat, interval_minutes)):
-                        return "随机任务仅支持修改内容、分类和动作，保留原随机时间"
+                        return MutationResult("validation", "随机任务仅支持修改内容、分类和动作，保留原随机时间")
                     changes = {key: value for key, value in
                                (("content", content), ("category", category), ("action", action))
                                if value is not None}
                     if not changes or any(not isinstance(value, str) for value in changes.values()):
-                        return "请提供有效的内容、分类或动作"
+                        return MutationResult("validation", "请提供有效的内容、分类或动作")
                     if content is not None and not content.strip():
-                        return "任务内容不能为空"
+                        return MutationResult("validation", "任务内容不能为空")
                     now = get_local_now()
                     if parse_time_string(r["time"]) <= now:
-                        return "随机任务已到期，仅支持修改尚未触发的任务"
+                        return MutationResult("validation", "随机任务已到期，仅支持修改尚未触发的任务")
                     targets = [r]
                     if edit_batch:
                         batch_id = r.get("random_batch_id")
                         if not batch_id:
-                            return "随机任务缺少批次编号，仅支持修改本条"
+                            return MutationResult("validation", "随机任务缺少批次编号，仅支持修改本条")
                         targets = [item for item in reminders
                                    if item.get("is_random") and item.get("random_batch_id") == batch_id
                                    and parse_time_string(item["time"]) > now]
                     if any(not self._check_permission(event, item, ReminderOperation.EDIT) for item in targets):
-                        return "❌ 权限拒绝：您无权修改该批次中的部分任务"
+                        return MutationResult("forbidden", "❌ 权限拒绝：您无权修改该批次中的部分任务")
                     # Validate every target before mutating, preserving the sampled times and identity.
                     for item in targets:
                         item.update(changes)
-                    return f"已更新: {r['content']} (共{len(targets)}项，保留随机时间)"
+                        if action is not None:
+                            self._edit_action(event, item, action)
+                    return MutationResult("ok", f"已更新: {r['content']} (共{len(targets)}项，保留随机时间)")
                 if edit_batch:
-                    return "仅随机任务支持批次修改"
+                    return MutationResult("validation", "仅随机任务支持批次修改")
 
+                old_schedule = schedule_key(r)
                 new_repeat = repeat if repeat is not None else r.get("repeat", "none")
                 if new_repeat not in ("none", "daily", "weekly", "monthly", "yearly", "interval"):
-                    return "重复参数无效"
+                    return MutationResult("validation", "重复参数无效")
 
                 if new_repeat == "interval":
                     new_interval = interval_minutes if interval_minutes is not None else r.get("interval_minutes")
                     if not new_interval:
-                        return "缺少间隔时间参数"
-                    if not (1 <= new_interval <= 1440):
-                        return "间隔时间应在 1~1440 分钟"
+                        return MutationResult("validation", "缺少间隔时间参数")
+                    if type(new_interval) is not int or not (1 <= new_interval <= 1440):
+                        return MutationResult("validation", "间隔时间应在 1~1440 分钟")
                     r["interval_minutes"] = new_interval
 
                 if new_time_str is None:
                     new_time_str = r.get("time")
                     new_start_time = parse_time_string(new_time_str)
 
-                if new_repeat == "none" and new_start_time < get_local_now() and time is not None:
-                    return "无法设置过去的时间"
+                if (new_repeat == "none" and new_start_time <= get_local_now()
+                        and (time is not None or r.get("repeat", "none") != "none")):
+                    return MutationResult("validation", "无法设置过去的时间")
 
                 if content is not None: r["content"] = content
                 if time is not None: r["time"] = new_time_str
                 if repeat is not None: r["repeat"] = new_repeat
                 if category is not None: r["category"] = category
-                if action is not None: r["action"] = action
+                if action is not None:
+                    self._edit_action(event, r, action)
+                if schedule_key(r) != old_schedule:
+                    r["schedule_revision"] = uuid.uuid4().hex
 
-                return f"已更新: {r['content']}\n[{r['time']}]"
+                return MutationResult("ok", f"已更新: {r['content']}\n[{r['time']}]")
         except Exception as e:
             logger.error(f"[Reminder] 编辑提醒失败: {e}")
-            return f"修改出错: {e}"
+            return MutationResult("unavailable", f"修改出错: {e}")

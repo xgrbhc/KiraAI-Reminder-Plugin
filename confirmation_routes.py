@@ -6,6 +6,7 @@ from .confirmation import PendingRequests, CheckedReminderStorage, reminder_targ
 from .identity import EventOrigin, PrincipalKind, event_messages
 from .message_sources import CONFIRMATION_REQUIRED, requires_source_selection, inspect_user_message
 from .permissions import ReminderOperation
+from .reminder_service import MutationResult
 from .time_utils import validate_random_count_params
 
 OPERATIONS = {
@@ -133,6 +134,8 @@ class ConfirmationRoutes:
         storage = CheckedReminderStorage(plugin._storage, targets) if targets else plugin._storage
         service = plugin._reminder_service(storage=storage, confirmed_delete=approved)
         result = await getattr(service, operation)(event, **params)
+        if isinstance(result, MutationResult):
+            return result.message
         if operation == "list_reminders":
             result = await plugin._append_delivery_status(event, result)
         return result

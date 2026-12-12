@@ -17,6 +17,7 @@ from core.chat.message_utils import MessageChain
 
 from .identity import EventOrigin, PrincipalKind
 from .delivery import DeliveryTracker
+from .job_sync import inactive, schedule_key
 from .storage import ReminderStorage
 from .time_utils import get_local_now, parse_time_string
 
@@ -36,7 +37,7 @@ def reminder_schedule_info(scheduler: Any, reminder: dict) -> dict:
                 pass
         return {}
     details = {"next_run_time": None, "schedule_status": "unknown"}
-    if reminder.get("paused"):
+    if inactive(reminder):
         details["schedule_status"] = "paused"
         return details
     try:
@@ -77,7 +78,9 @@ class ReminderScheduler:
         build_autonomous_notice_text: Callable[..., str],
         publish_immediate_notice: Callable[..., Any],
         get_autonomy_mode: Callable[[], str],
-        mark_autonomous_followup_fired: Callable[[str, dict], Any],
+        allow_followup: Callable[[str, str], Any],
+        restart_autonomy: Callable[[], Any],
+        can_publish_action: Callable[[str, dict], bool],
     ) -> None:
         self._storage = storage
         self._delivery = delivery
@@ -88,7 +91,9 @@ class ReminderScheduler:
         self._build_autonomous_notice_text = build_autonomous_notice_text
         self._publish_immediate_notice = publish_immediate_notice
         self._get_autonomy_mode = get_autonomy_mode
-        self._mark_autonomous_followup_fired = mark_autonomous_followup_fired
+        self._allow_followup = allow_followup
+        self._restart_autonomy = restart_autonomy
+        self._can_publish_action = can_publish_action
 
     async def health_check_loop(self) -> None:
         try:
@@ -100,6 +105,7 @@ class ReminderScheduler:
                     try:
                         scheduler.start()
                         await self.restore_jobs()
+                        await self._restart_autonomy()
                         logger.info("[Reminder] 调度器重启成功")
                     except Exception as e:
                         logger.error(f"[Reminder] 调度器重启失败: {e}")
@@ -109,39 +115,33 @@ class ReminderScheduler:
             logger.error(f"[Reminder] 健康检查异常: {e}")
 
     async def restore_jobs(self) -> None:
-        async with self._storage.modify() as data:
-            now = get_local_now()
-            restored = 0
-            overdue = 0
-            for sid, reminders in list(data.items()):
-                kept = []
-                for r in reminders:
-                    try:
-                        trigger_time = parse_time_string(r["time"])
-                        repeat = r.get("repeat", "none")
-                        if repeat != "none":
-                            if not r.get("paused"):
-                                self.add_job(sid, r)
-                            kept.append(r)
-                            restored += 1
-                        elif trigger_time > now:
-                            if not r.get("paused"):
-                                self.add_job(sid, r)
-                            kept.append(r)
-                            restored += 1
-                        else:
-                            # Keep overdue one-time records; ignoring issues never deletes them.
-                            kept.append(r)
-                            overdue += 1
-                    except Exception as e:
-                        logger.warning(f"[Reminder] 恢复任务失败: {e}")
-                        kept.append(r)
-                data[sid] = kept
+        data = await self._storage.load()
+        now = get_local_now()
+        restored = overdue = 0
+        for sid, reminders in data.items():
+            for reminder in reminders:
+                try:
+                    if inactive(reminder):
+                        continue
+                    trigger_time = parse_time_string(reminder["time"])
+                    if reminder.get("repeat", "none") == "none" and trigger_time <= now:
+                        overdue += 1
+                        continue
+                    if not await self._permitted(sid, reminder):
+                        continue
+                    self.add_job(sid, reminder)
+                    restored += 1
+                except Exception as e:
+                    logger.warning(f"[Reminder] 恢复任务失败: {e}")
+        if overdue:
+            logger.info(f"[Reminder] 保留了 {overdue} 条过期一次性提醒待确认")
+        if restored:
+            logger.info(f"[Reminder] 已恢复 {restored} 个提醒任务")
 
-            if overdue:
-                logger.info(f"[Reminder] 保留了 {overdue} 条过期一次性提醒待确认")
-            if restored:
-                logger.info(f"[Reminder] 已恢复 {restored} 个提醒任务")
+    async def _permitted(self, sid: str, reminder: dict) -> bool:
+        if self._is_autonomous_reminder(reminder) or reminder.get("owner_type") == PrincipalKind.BOT.value:
+            return await self._allow_followup(sid, str(reminder.get("intent_id") or ""))
+        return True
 
     def add_job(self, sid: str, reminder: dict) -> None:
         scheduler = self._get_scheduler()
@@ -153,6 +153,8 @@ class ReminderScheduler:
         job_id = reminder.get("job_id", "")
 
         if repeat == "none":
+            if trigger_time <= get_local_now():
+                return
             trigger = DateTrigger(run_date=trigger_time)
         elif repeat == "daily":
             trigger = CronTrigger(hour=trigger_time.hour, minute=trigger_time.minute,
@@ -200,12 +202,18 @@ class ReminderScheduler:
                 (item for item in current_data.get(sid, []) if item.get("job_id") == job_id),
                 None,
             )
-            if current is None or current.get("paused"):
+            if current is None or inactive(current):
                 if delivery_id:
                     await self._delivery.mark(sid, delivery_id, "failed", "reminder deleted or paused")
                 return
             if delivery_id and current != reminder:
                 await self._delivery.mark(sid, delivery_id, "failed", "reminder changed after retry approval")
+                return
+            if schedule_key(current) != schedule_key(reminder):
+                return
+            if parse_time_string(current["time"]) > get_local_now():
+                return
+            if not await self._permitted(sid, current):
                 return
             reminder = current
             try:
@@ -218,12 +226,12 @@ class ReminderScheduler:
                 return
             content = reminder.get("content", "")
             job_id = reminder.get("job_id", "")
-            repeat = reminder.get("repeat", "none")
             category = reminder.get("category", "")
             action = reminder.get("action", "")
-            logger.info(f"[Reminder] 触发提醒 sid={sid} content={content}")
+            logger.info(f"[Reminder] 触发提醒 sid={sid} job_id={job_id}")
 
             if self._is_autonomous_reminder(reminder):
+                action = ""
                 msg = self._build_autonomous_notice_text(
                     sid=sid,
                     trigger_type="followup_due",
@@ -238,12 +246,21 @@ class ReminderScheduler:
             else:
                 cat_str = f"[{category}] " if category else ""
                 msg = f"\u23f0 {cat_str}提醒：{content}"
+                if action and not self._can_publish_action(sid, reminder):
+                    logger.warning(f"[Reminder] 跳过未获当前授权的自动动作 job_id={job_id}")
+                    action = ""
                 if action:
                     msg += f"\n\U0001f449 自动动作指令：{action}\n(请优先执行上述动作建议并回复结果)"
 
             chain = MessageChain([Text(msg)])
             sent = False
             for attempt in range(1, _FIRE_MAX_RETRIES + 1):
+                # Recheck after opening the ledger and after every retry delay.
+                latest = await self._storage.load()
+                if (reminder not in latest.get(sid, []) or not await self._permitted(sid, reminder)
+                        or (action and not self._can_publish_action(sid, reminder))):
+                    await self._delivery.mark(sid, delivery_id, "failed", "reminder changed or authorization revoked")
+                    return
                 try:
                     owner_type = str(reminder.get("owner_type") or "legacy")
                     if owner_type == PrincipalKind.BOT.value:
@@ -272,6 +289,7 @@ class ReminderScheduler:
                         delegated_owner_id=str(reminder.get("owner_id") or ""),
                         capabilities=capabilities,
                         delivery_id=delivery_id,
+                        intent_id=str(reminder.get("intent_id") or ""),
                     )
                     sent = True
                     break

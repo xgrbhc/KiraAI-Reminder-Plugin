@@ -1,0 +1,105 @@
+"""Load, reconfigure, reload and stop the real KiraAI manager in a temporary runtime."""
+
+import asyncio
+import os
+import shutil
+import tempfile
+from dataclasses import fields
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+from fastapi import FastAPI
+
+from _loader import PLUGIN_DIR
+
+
+async def deliver_one(plugin, sid):
+    """Drive the real scheduler and notice creation without sending to any platform."""
+    from core.provider import LLMRequest, LLMResponse
+
+    events = asyncio.Queue()
+    adapter = SimpleNamespace(info=SimpleNamespace(name="Test"), config={"self_id": "bot"},
+                              supported_elements=[], message_types=[])
+    plugin.ctx.adapter_mgr = SimpleNamespace(get_adapter=lambda name: adapter if name == "Test" else None)
+    plugin.ctx.event_bus = SimpleNamespace(publish=events.put)
+    async with plugin._storage.modify() as data:
+        record = data[sid][0]
+        record["time"] = "2000-01-01 10:00"
+    plugin._scheduler.add_job(plugin._fire_reminder, "date", args=[sid, record],
+                              id=record["job_id"], replace_existing=True)
+    event = await asyncio.wait_for(events.get(), timeout=5)
+    assert event.session.sid == sid and event.message.is_notice
+    await plugin.enforce_autonomy_tool_policy(event, LLMRequest())
+    assert not event.is_stopped
+    await plugin.acknowledge_delivery(event, LLMResponse(""))
+    assert (await plugin._storage.load())[sid] == []
+    assert (await plugin._delivery_storage.load())[sid][0]["status"] == "llm_received"
+    assert events.empty()
+
+
+async def exercise():
+    from core.config.default import VERSION
+    from core.plugin import PluginContext, PluginManager, on
+    from core.utils.path_utils import get_data_path
+
+    registered = {}
+    tools = SimpleNamespace(
+        register_tool=lambda name, func, **kw: registered.update({name: func}),
+        unregister_tool=lambda name: registered.pop(name, None),
+    )
+    ctx = PluginContext(**{f.name: None for f in fields(PluginContext) if f.init})
+    ctx.config = {}
+    if hasattr(ctx, "tool_mgr"):
+        ctx.tool_mgr = tools
+    else:
+        ctx.llm_api = tools
+    manager = ctx.plugin_mgr = PluginManager(ctx)
+    app = FastAPI()
+    manager.set_web_app(app)
+    pid = "reminder_plugin"
+    root = get_data_path() / "plugins" / pid
+    shutil.copytree(PLUGIN_DIR, root, ignore=shutil.ignore_patterns(".git", ".venv", "venv", "node_modules", ".npm-cache", "__pycache__"))
+    assert await manager.load_plugin_from_dir(root, auto_install=False) == pid
+    sid = "Test:dm:alice"
+    job_id = "smoke-once"
+    for phase in ("load", "config", "reload"):
+        plugin = manager.get_plugin_inst(pid)
+        assert plugin and plugin._scheduler.running
+        assert plugin._storage.path == get_data_path() / "plugin_data" / pid / "reminders.json"
+        comp = manager.get_plugin_components()[pid]
+        assert len(registered) == len(comp.tools) == 19
+        assert len(comp.hooks) == 7 + int(hasattr(on, "tool_call"))
+        assert len(comp.pages) == 1 and len(comp.api_routes) == 6
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"/api/plugin/{pid}/sessions")
+            assert response.status_code == 401, response
+        old_scheduler = plugin._scheduler
+        old_task = plugin._health_task
+        if phase == "load":
+            await plugin._storage.save({sid: [{
+                "time": "2099-01-01 10:00", "creator_id": "alice",
+                "repeat": "none", "content": "check", "job_id": job_id,
+            }]})
+            await manager.update_plugin_config(pid, {"autonomy_enabled": False})
+        else:
+            assert [job.id for job in plugin._scheduler.get_jobs()] == [job_id]
+            if phase == "config":
+                await manager.reload(pid)
+            else:
+                await deliver_one(plugin, sid)
+                await manager.terminate(pid)
+        assert old_task.done() and not old_scheduler.running
+    assert not registered
+    print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
+
+
+if __name__ == "__main__":
+    previous = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="reminder-smoke-") as runtime:
+        os.chdir(runtime)
+        try:
+            Path("data").mkdir()
+            asyncio.run(exercise())
+        finally:
+            os.chdir(previous)

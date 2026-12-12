@@ -126,7 +126,10 @@ window.PluginPageContext = {
    } else {
     const r=s.reminders.find(r=>r.job_id===payload.job_id);if(!r) return error('Test reminder not found');
     if(action==='delete') {
-     if(r.important){tokens.set(payload.session_id+':testtoken',r.job_id);return error('注意：这是重要提醒\\n请确认删除令牌: testtoken');}
+     if(r.important){
+      tokens.set(payload.session_id+':testtoken',r.job_id);
+      return {...error('注意：这是重要提醒\\n请确认删除令牌: testtoken'),code:'confirmation_required',confirm_token:'testtoken'};
+     }
      s.reminders=s.reminders.filter(item=>item!==r);
     } else if(action==='edit' || action==='importance') {
      if(payload.revision!==JSON.stringify(payload.edit_batch?batchOf(s,r):r)) return {...error('Changed'),code:'conflict'};

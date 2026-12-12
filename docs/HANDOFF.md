@@ -1,0 +1,53 @@
+# 本地 Codex 接手指南
+
+本轮基于插件 v2.5.0 的 `1725b40` 提交。修改已列在 [未发布变更](../CHANGELOG.md)，未升版本或发布。宿主仅作参考，复查基线为 [KiraAI v3.4.2](https://github.com/xxynet/KiraAI/tree/06545ae5db496d808d5c67d1201e5cace6329455)，兼容下限为 v2.24.2。
+
+## 开始审查
+
+先读 [产品需求和边界](REQUIREMENTS.md) 与 [复查报告](REVIEW_2026-12-12.md)。在插件根目录执行以下命令，检查本地修改和本轮差异。如果 `main` 之后已有新提交，用本轮提交号替换 `HEAD` 可限定审查范围。
+
+```bash
+git status --short --branch
+git log -5 --oneline
+git diff --stat 1725b40..HEAD
+git diff 1725b40..HEAD -- scheduler.py delivery.py autonomy.py storage.py main.py
+```
+
+建议从同步后的版本创建工作分支，保留已有本地修改。若本地已部署插件，另用独立开发目录跑测试。避免把真实账号、密钥、运行数据或恢复快照放进仓库。
+
+## 搭建离线测试环境
+
+将插件与 `KiraAI` 放在同一父目录。缺少宿主时，可从插件目录执行下面的命令，将指定版本放到空目录。已有其他版本时可使用独立检出目录，并调整后续路径。
+
+```bash
+git clone --branch v3.4.2 --depth 1 https://github.com/xxynet/KiraAI.git ../KiraAI
+```
+
+本轮在 Python 3.12、Node.js 24 下验证。以下命令都在插件根目录执行。使用独立的 Python 虚拟环境，激活后再安装依赖。Windows PowerShell 可用 `py -3.12 -m venv .venv` 和 `.\.venv\Scripts\Activate.ps1`。macOS 或 Linux 可用 `python3.12 -m venv .venv` 和 `source .venv/bin/activate`。
+
+```bash
+python -m pip install -r ../KiraAI/requirements.txt -r requirements.txt pytest
+python -m pytest tests/ -q
+python -m pytest tests/audit_probes.py -q
+node --test --test-isolation=none tests/test_dashboard.js tests/test_local_assets.js
+node web/version-assets.cjs --check
+```
+
+本轮分别通过 823、9、83 项，最后一条命令检查前端资源指纹。历史审查用例需单独运行。测试失败时记录宿主提交和依赖版本，先确认能复现再改动。依赖文件允许部分版本浮动。
+
+启动验证使用真实插件管理器和内存消息队列，不需要平台账号。PowerShell 可在当前终端设置 `$env:PYTHONPATH = (Resolve-Path ../KiraAI).Path` 后运行 `python tests/host_smoke.py`。macOS 或 Linux 可执行 `PYTHONPATH=../KiraAI python tests/host_smoke.py`。v2.24.2 需单独匹配宿主源码和依赖，仅验证启动脚本。真实适配器送达仍待验证。
+
+## 下一轮审查顺序
+
+| 顺序 | 入口 | 要验证的行为 |
+| --- | --- | --- |
+| 1 | [调度](../scheduler.py)、[投递](../delivery.py)、[回执](../main.py) | 让任务到期后立即改期、暂停或撤销权限，检查排队事件和重试。模型报错应保留单次任务，结果未知时避免重复执行动作。 |
+| 2 | [自主意图](../autonomy.py)、[存储](../storage.py)、[回归用例](../tests/test_reliability.py) | 模拟第二份文件写入中断、并发替换和独立修改。恢复后应只有一条有效跟进，冲突时保留原始文件。重点复核旧记录的兜底行为。 |
+| 3 | [快捷命令](../quick_commands.py)、[Web 管理](../web_management.py)、[看板](../web/app.js) | 交错两个操作者的列表和删除操作。过期序号、错误口令和跨会话确认应全部拒绝。核对前后端同时更新后的行为。 |
+| 4 | [时间处理](../time_utils.py)、[投递设计](DELIVERY_RECOVERY_PLAN.md) | 在隔离环境构造宿主和系统时区不一致的跨日用例。评估如何分开记录模型正常响应、平台发送结果和动作完成，先确认宿主公开接口能提供哪些证据。 |
+
+对照 [需求第 5 节](REQUIREMENTS.md) 保持宿主核心和缓存边界。提示词、动态注入文本及 LLM 工具说明涉及专门的对比与确认要求。发现缺陷时先补失败用例，再做小范围修复。功能升级先明确用户场景、兼容性和验收条件。
+
+## 可直接交给本地 Codex 的任务
+
+> 请读 docs/HANDOFF.md、docs/REQUIREMENTS.md 和 docs/REVIEW_2026-12-12.md，先检查当前分支和本地未提交修改。独立审查从 1725b40 开始的插件改动，优先追踪调度到模型回执全链路、权限撤销、跟进崩溃恢复和旧数据兼容。用隔离测试复现问题，按严重程度给出文件位置、证据和影响。对确认的缺陷补回归测试并小步修复。将需要产品决策的功能升级单列，说明方案、风险与验收用例。保持宿主和真实运行数据不变。

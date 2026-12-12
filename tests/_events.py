@@ -20,7 +20,7 @@ def message(user="alice", text="请处理提醒", *, mentioned=True, group="grou
 def batch(*messages, adapter="QQ"):
     first = messages[0]
     return KiraMessageBatchEvent(
-        message_types=[], timestamp=int(time.time()), adapter=SimpleNamespace(name=adapter),
+        supported_elements=[], timestamp=int(time.time()), adapter=SimpleNamespace(name=adapter),
         session=Session(adapter, "gm" if first.group else "dm",
                         first.group.group_id if first.group else first.sender.user_id),
         messages=list(messages),

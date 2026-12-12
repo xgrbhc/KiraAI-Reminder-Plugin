@@ -99,9 +99,10 @@ def test_registered_entry_points(reminder_main):
     components = _plugin_components["reminder_plugin"]
     assert set(components.tools) == TOOL_NAMES
     assert all(tool["parameters"]["type"] == "object" for tool in components.tools.values())
-    assert len(components.hooks) == 7
+    assert len(components.hooks) == 8
     assert {hook.handler.__name__ for hook in components.hooks} == {
         "inject_usage_prompt",
+        "guard_autonomy_call",
         "enforce_autonomy_tool_policy",
         "handle_quick_command",
         "inject_delivery_issues",
@@ -133,7 +134,7 @@ def test_fresh_main_import_keeps_single_registration_set(reminder_main):
             load_plugin_module("main", package_name=package_name)
             components = _plugin_components["reminder_plugin"]
             assert set(components.tools) == TOOL_NAMES
-            assert len(components.hooks) == 7
+            assert len(components.hooks) == 8
             assert len(components.pages) == 1
             assert len(components.api_routes) == 6
     finally:
@@ -217,7 +218,8 @@ def test_delete_dispatch_from_tool_api_and_quick_command(reminder_main, tmp_path
             response = await plugin.api_action_reminders(
                 "delete", {"session_id": sid, "job_id": "job-1"}
             )
-            assert response == {"status": "ok" if allowed else "error", "msg": expected}
+            assert response == {"status": "ok" if allowed else "error", "msg": expected,
+                                "code": "ok" if allowed else "forbidden"}
         else:
             sent = []
 
@@ -226,7 +228,7 @@ def test_delete_dispatch_from_tool_api_and_quick_command(reminder_main, tmp_path
 
             stopped = []
             event = SimpleNamespace(
-                message=SimpleNamespace(chain=[reminder_main.Text("/rm 1")]),
+                message=SimpleNamespace(chain=[reminder_main.Text("/rm job-1")]),
                 is_stopped=False,
                 discard=lambda **kwargs: stopped.append(("discard", kwargs)),
                 stop=lambda: stopped.append(("stop", {})),

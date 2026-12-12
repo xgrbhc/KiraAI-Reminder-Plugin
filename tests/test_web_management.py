@@ -78,7 +78,7 @@ def test_special_tasks_cannot_be_edited_but_can_be_starred(plugin, extra):
         if "source" in extra: extra["source"] = autonomy.AUTONOMOUS_SOURCE
         if "managed_by" in extra: extra["managed_by"] = autonomy.AUTONOMOUS_MANAGER
         payload = await seed(plugin, **extra)
-        assert (await plugin.api_action_reminders("edit", dict(payload, changes={"content": "changed"})))["code"] == "readonly"
+        assert (await plugin.api_action_reminders("edit", dict(payload, changes={"content": "changed", "time": "2099-01-01 10:00"})))["code"] == "readonly"
         assert (await plugin.api_action_reminders("importance", dict(payload, important=True)))["status"] == "ok"
     asyncio.run(run())
 
@@ -159,7 +159,7 @@ def test_random_batch_conflicts_when_a_sibling_changes(plugin, monkeypatch):
     asyncio.run(run())
 
 
-def test_random_batch_scheduler_failure_rolls_back_all_records(plugin, monkeypatch):
+def test_random_batch_content_edit_does_not_reregister_jobs(plugin, monkeypatch):
     async def run():
         payload = await seed_random(plugin)
         async with plugin._storage.modify() as data:
@@ -168,14 +168,14 @@ def test_random_batch_scheduler_failure_rolls_back_all_records(plugin, monkeypat
         for record in before[payload["session_id"]][:2]:
             plugin._add_job(payload["session_id"], record)
         original_job = plugin._scheduler.get_job(payload["job_id"])
-        original_add = plugin._add_job
-        def fail_second(sid, record):
-            if record["job_id"] == "random-2": raise RuntimeError("second job failed")
-            original_add(sid, record)
-        monkeypatch.setattr(plugin, "_add_job", fail_second)
+        def unexpected_add(*args):
+            pytest.fail("Content-only changes must preserve the sampled jobs")
+        monkeypatch.setattr(plugin, "_add_job", unexpected_add)
         row = (await plugin.api_get_reminders(payload["session_id"]))["data"][0]
         payload.update(edit_batch=True, revision=row["web_batch_revision"], changes={"content": "new"})
-        assert (await plugin.api_action_reminders("edit", payload))["status"] == "error"
+        assert (await plugin.api_action_reminders("edit", payload))["status"] == "ok"
+        for item in before[payload["session_id"]][:2]:
+            item["content"] = "new"
         assert await plugin._storage.load() == before
         restored = plugin._scheduler.get_job(payload["job_id"])
         assert restored.args == original_job.args
@@ -214,7 +214,7 @@ def test_scheduler_failure_rolls_back_edit(plugin, monkeypatch):
         def fail(*args, **kwargs):
             raise RuntimeError("scheduler unavailable")
         monkeypatch.setattr(plugin, "_add_job", fail)
-        result = await plugin.api_action_reminders("edit", dict(payload, changes={"content": "changed"}))
+        result = await plugin.api_action_reminders("edit", dict(payload, changes={"content": "changed", "time": "2099-01-01 10:00"}))
         assert result["status"] == "error"
         assert await plugin._storage.load() == before
     asyncio.run(run())

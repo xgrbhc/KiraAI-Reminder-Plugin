@@ -86,7 +86,6 @@ async def mutate(plugin, operation, payload):
                 return error("validation", "重要标记必须为布尔值")
             method = service.mark_reminder_important if important else service.unmark_reminder_important
             result = await method(event, job_id=job_id)
-            success = result.startswith(("设为重要:", "已设为重要:", "取消重要标记:", "并非重要提醒:"))
         else:
             if not web_editable(record):
                 return error("readonly", "自主跟进或已到期随机任务不支持表单编辑")
@@ -117,10 +116,9 @@ async def mutate(plugin, operation, payload):
             if repeat == "none" and when <= get_local_now():
                 return error("futureRequired", "一次性任务请设置未来时间后保存", "time")
             result = await service.edit_reminder(event, job_id=job_id, edit_batch=edit_batch, **changes)
-            success = result.startswith("已更新:")
         if checked.conflicted:
             return error("conflict", "任务已变化，请刷新并重新打开后修改")
-        return {"status": "ok" if success else "error", "msg": result}
+        return result.as_response()
     except Exception as exc:
         logger.error(f"[Reminder] WebUI mutation failed: {exc}")
         return error("unavailable", "保存失败，请刷新检查任务状态后重试")

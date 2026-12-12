@@ -8,8 +8,9 @@
 
 ![Version](https://img.shields.io/badge/version-v2.5.0-blue.svg)
 
-版本变更与升级说明见 [更新记录](CHANGELOG.md)。
-![License](https://img.shields.io/badge/license-MIT-green.svg)
+版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [可靠性复查](docs/REVIEW_2026-12-12.md) 开始。
+
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
 
 [特性](#-核心特性) • [安装](#-安装与配置) • [指令](#-人类直连快捷指令) • [AI 工具](#-大模型-llm-自动接管) • [开发](#-参与贡献)
@@ -40,6 +41,15 @@
 ---
 
 ## 📦 安装与配置
+
+### 本次维护改动（未发布）
+
+- 插件继续按服务器进程本地时间解析和调度。请核对服务器时区与 KiraAI 的 `locale.TZ`，尤其是在容器中运行时。停机期间已过期的单次任务保留供核对，修改内容不会补发。需要再提醒时请显式改到未来时间。
+- 只改内容、分类、动作或星标会保留当前调度。改期、改变重复规则、暂停或恢复时更新调度版本。旧回调、发布重试和排队中的通知会重新核对记录。已发给模型或平台的消息无法撤回。
+- 关闭自主、移出白名单、停用会话或切到 `observe` 会阻止已有自主跟进。暂停意图会保留跟进记录，重新激活只恢复仍未过期且未单独暂停的任务。`close_intent(cancel_followup=False)` 保留记录，关闭期间不会触发。KiraAI 支持 `on.tool_call` 时，插件还会在工具执行前复核自主权限。
+- 普通提醒触发时重新校验动作权限。编辑动作后按设置者校验，缺少该字段的历史动作按任务所有者校验。权限已撤销时仍发送提醒内容，省略动作指令并记录警告。模型正常接收、平台发送和动作完成是不同状态。
+- 跟进写入期间可能出现 `followup_pending.json`。该文件包含恢复用的提醒快照，需与其他状态文件同等保护。异常退出后重载插件会核对状态。若报告冲突，请停止插件、一起备份插件数据目录中的状态文件和恢复文件，再核对原始数据，避免手工清空。
+- WebUI 操作返回 `status`、`code` 和 `msg`。重要删除需要 `code=confirmation_required` 返回的 `confirm_token`，确认时须提交原会话的 `session_id`。前后端应一起升级。
 
 ### WebUI 任务管理
 
@@ -73,6 +83,9 @@ KiraAI/
                 ├── message_sources.py
                 ├── confirmation.py
                 ├── confirmation_routes.py
+                ├── quick_commands.py
+                ├── web_management.py
+                ├── prompt_settings.py
                 ├── permissions.py
                 ├── schema.json
                 ├── manifest.json
@@ -160,7 +173,7 @@ Mode changes preserve saved tool selections and schedules. `trusted_admin` autom
 "core_version": ">=2.24.2"
 ```
 
-投递回执只使用主项目已有的 `on.exception` 与 `on.llm_response` 钩子，不需要修改 KiraAI 核心。全部模型调用失败时，插件根据 `source=provider`、`stage=agent_loop` 的异常事件将该次投递标为“未确认”；随后收到的合成响应不能再将它标为成功。若进程中断或未收到回调，等待超时后同样保留为“未确认”。该状态不代表 QQ 已发送，也不代表用户已看到提醒。
+投递回执使用主项目已有的 `on.exception` 与 `on.llm_response` 钩子。模型显式返回错误时保留待办并记为未确认。旧版响应没有 `status` 时继续依据异常钩子和回执记录判断。全部模型调用失败时，插件根据 `source=provider`、`stage=agent_loop` 的异常事件将该次投递标为“未确认”；随后收到的合成响应不能再将它标为成功。若进程中断或未收到回调，等待超时后同样保留为“未确认”。该状态不代表 QQ 已发送，也不代表用户已看到提醒。
 
 安装并重启 KiraAI 后，可在主 WebUI 左侧侧边栏进入：`提醒 / Reminders`。
 
@@ -205,14 +218,14 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 | :--- | :--- | :--- |
 | **可用帮助** | `/r help` | 打印可用控制流及别名清单 |
 | **我的待办** | `/r` | 查阅当前账户名下的待办序列及序号 |
-| **快速添加** | `/r add 2026-03-25 14:00 开会` | 极简格式注册单次/定点任务 |
+| **快速添加** | `/r add 2030-03-25 14:00 开会` | 极简格式注册单次/定点任务 |
 | **任务删除** | `/r rm 1` | 删除列表内序号为 `1` 的提醒 |
 | **冻结/唤醒** | `/r pause 1` 或 `/r resume 1` | 冻结不触发 / 重新激活倒计时 |
 | **查阅元信息** | `/r view 1` | 穿透查看任务的包含调度、分类等高级隐藏属性 |
 
-💂 **系统超管特权网**：
-- `/r all`：调取并按用户分组排列系统基座内所有人的待办事项。
-- `/r view @`：跨会话精准聚合查看“”的任务明细。
+使用序号前先发送 `/r`。序号只对应同一会话、同一操作者最近一次成功返回的列表，有效期 5 分钟。若任务已变更、列表失效或插件重载，请重新查询。也可用列表中的 `#短编号` 或完整 `job_id` 代替序号，例如 `/r view #a1b2c3d4e5`。短编号重复时拒绝操作。
+
+管理员可用 `/r all` 按创建人查看当前会话的提醒，用 `/r view @昵称` 在当前会话按创建人昵称筛选。
 
 ---
 
@@ -238,13 +251,16 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 
 ## 🤝 参与贡献
 
-插件回归测试（在插件目录执行）：
+在插件目录执行回归测试。Python 环境需安装 KiraAI 和插件的依赖，以及 pytest。完整套件面向 KiraAI v3.4.2，支持与 `KiraAI/` 并列检出或安装在宿主的 `data/plugins/` 下。若使用其他宿主路径，设置 `PYTHONPATH` 指向项目根目录。
 
 ```bash
 python -m pytest tests/ -q
+python -m pytest tests/audit_probes.py -q
 node --test tests/test_dashboard.js
 node --test tests/test_local_assets.js
 ```
+
+单独的宿主冒烟脚本在临时目录加载插件，检查配置重载、代码重载、匿名接口鉴权、离线通知与停用。并列检出时可执行 `PYTHONPATH=../KiraAI python tests/host_smoke.py`。测试最低版时切换到对应版本的依赖和源码路径。
 
 前端测试使用 Node 内置测试框架，无需安装 npm 依赖。可用 `python tests/dashboard_server.py --port 0` 启动隔离浏览器测试页面；它只在本机监听，使用内存测试数据和模拟接口，不连接 Kira 或 LLM。按 Ctrl+C 停止测试服务器。
 

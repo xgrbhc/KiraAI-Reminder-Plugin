@@ -8,6 +8,19 @@ from apscheduler.jobstores.base import JobLookupError
 from core.plugin import logger
 
 
+def schedule_key(record: dict) -> tuple:
+    """Exclude editable metadata. The revision also detects a change back to the old time."""
+    repeat = record.get("repeat", "none")
+    return (record.get("time"), repeat,
+            record.get("interval_minutes", 30) if repeat == "interval" else None,
+            bool(record.get("paused")), bool(record.get("intent_suspended")),
+            record.get("schedule_revision"))
+
+
+def inactive(record: dict) -> bool:
+    return bool(record.get("paused") or record.get("intent_suspended"))
+
+
 def reminder_job_commit(
     sid: str,
     *,
@@ -36,7 +49,8 @@ def reminder_job_commit(
 
         try:
             for job_id, reminder in current.items():
-                if previous.get(job_id) != reminder and not reminder.get("paused"):
+                old = previous.get(job_id)
+                if not inactive(reminder) and (old is None or schedule_key(old) != schedule_key(reminder)):
                     snapshot(job_id)
                     in_flight = job_id
                     add_job(sid, reminder)
@@ -44,7 +58,7 @@ def reminder_job_commit(
                     in_flight = None
             for job_id, reminder in previous.items():
                 updated = current.get(job_id)
-                if updated is None or (updated.get("paused") and updated != reminder):
+                if updated is None or (inactive(updated) and not inactive(reminder)):
                     snapshot(job_id)
                     in_flight = job_id
                     remove(job_id)
@@ -72,7 +86,7 @@ def reminder_job_commit(
                                 ) if hasattr(job, name)
                             }
                             scheduler.add_job(job.func, replace_existing=True, **options)
-                    elif original is not None and not original.get("paused"):
+                    elif original is not None and not inactive(original):
                         add_job(sid, original)
                     else:
                         remove(job_id)

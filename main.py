@@ -39,7 +39,6 @@ from .permissions import (
     can_create_reminder,
     can_manage_reminder,
     can_set_action,
-    can_view_reminder,
     is_admin,
     is_authorized,
 )
@@ -69,11 +68,12 @@ from .autonomy import (
     random_job_id,
     validate_autonomy_state,
 )
-from .storage import ReminderStorage, ReminderStorageError
+from .storage import ReminderStorage, ReminderStorageError, recover_followup_commit
 from .migration import migrate_identity_stores, pin_legacy_acl_adapter, persist_advanced_config
 from .prompt_settings import resolve_prompt
 from .message_sources import MessageSources, requires_source_selection, CONFIRMATION_REQUIRED
 from .confirmation_routes import ConfirmationRoutes
+from .quick_commands import QuickCommands
 from .delivery import DeliveryTracker, delivery_time_fields
 from .reminder_service import ReminderService
 from .scheduler import ReminderScheduler, reminder_schedule_info
@@ -95,7 +95,10 @@ class ReminderPlugin(BasePlugin):
         self.plugin_cfg = cfg
         self.config = ReminderConfig(**self._flatten_config(cfg))
         self._default_usage_prompt = self._load_default_usage_prompt()
-        data_dir = get_data_path() / "plugin_data" / "reminder_plugin"
+        get_directory = getattr(ctx, "get_plugin_data_dir", None)
+        data_dir = get_directory() if callable(get_directory) else None
+        if data_dir is None:
+            data_dir = get_data_path() / "plugin_data" / "reminder_plugin"
         self._storage = ReminderStorage(data_dir / "reminders.json")
         self._autonomy_storage = ReminderStorage(
             data_dir / "autonomous_state.json", validator=validate_autonomy_state,
@@ -146,6 +149,8 @@ class ReminderPlugin(BasePlugin):
         self._source_resolver().reset()
         self._confirmation_routes().pending.reset()
         await self._initialize_adapter_acl()
+        if hasattr(self, "_autonomy_storage"):
+            await recover_followup_commit(self._autonomy_storage, self._storage)
         await self._migrate_identity_schema()
 
         self._scheduler = AsyncIOScheduler()
@@ -168,15 +173,20 @@ class ReminderPlugin(BasePlugin):
         logger.info("[Reminder] 插件初始化完成，调度器与健康检查已启动")
 
     async def terminate(self):
-        # 取消健康检查
-        if self._health_task and not self._health_task.done():
+        if self._health_task:
             self._health_task.cancel()
+            await asyncio.gather(self._health_task, return_exceptions=True)
             self._health_task = None
         # 关闭调度器
         if self._scheduler and self._scheduler.running:
             self._scheduler.shutdown(wait=False)
+            # AsyncIOScheduler queues shutdown on the running event loop.
+            await asyncio.sleep(0)
         # 清空待确认缓存
         self._pending.clear()
+        if hasattr(self, "_quick_commands"):
+            self._quick_commands.reset()
+        self._identity = IdentityResolver(secrets.token_urlsafe(32))
         self._source_resolver().reset()
         self._confirmation_routes().pending.reset()
 
@@ -204,7 +214,41 @@ class ReminderPlugin(BasePlugin):
         req: LLMRequest,
         *_,
     ):
+        principal = self._get_principal(event)
+        if principal.trusted and principal.is_autonomy_event and not await self._autonomy_request_allowed(principal):
+            self._reject_internal_event(event, req)
+            return
+        if principal.trusted and principal.delivery_id:
+            try:
+                current = await self._delivery.pending_snapshot_is_current(principal.session_id, principal.delivery_id)
+            except ReminderStorageError:
+                current = False
+            if not current:
+                self._reject_internal_event(event, req)
+                return
         self._filter_internal_event_tools(event, req)
+
+    async def _autonomy_request_allowed(self, principal: PrincipalContext) -> bool:
+        return await self._autonomy_coordinator().permits_event(
+            principal.session_id,
+            followup=principal.origin is EventOrigin.AUTONOMY_FOLLOWUP_DUE,
+            intent_id=principal.intent_id,
+        )
+
+    if hasattr(on, "tool_call"):
+        @on.tool_call(priority=Priority.HIGH)
+        async def guard_autonomy_call(self, ctx):
+            # A model turn can outlive a mode change, intent suspension or reload.
+            if ctx.event is None or not self._marked_internal(ctx.event):
+                return
+            principal = self._get_principal(ctx.event)
+            if not principal.trusted or principal.kind is PrincipalKind.SYSTEM:
+                ctx.set_result("❌ 内部事件无效或无工具权限")
+            elif principal.is_autonomy_event and (
+                not await self._autonomy_request_allowed(principal)
+                or ctx.tool.name not in self._autonomy_tools(principal)
+            ):
+                ctx.set_result("❌ 当前自主权限不允许此操作")
 
     @on.llm_request(priority=Priority.LOW)
     async def inject_delivery_issues(self, event: KiraMessageBatchEvent, req: LLMRequest, *_):
@@ -219,7 +263,7 @@ class ReminderPlugin(BasePlugin):
         principal = self._get_principal(event)
         if principal.delivery_id:
             return
-        await self._delivery.reconcile()
+        await self._delivery.reconcile(session_id=self._get_sid(event))
         issues = await self._delivery.list_issues(
             self._get_sid(event), principal, self._admin_acl(),
             self._allowed_autonomy_sessions(),
@@ -273,15 +317,17 @@ class ReminderPlugin(BasePlugin):
             return
         if exc.source != "provider" or exc.stage != "agent_loop":
             return
+        await self._mark_provider_failure(self._get_sid(event), principal.delivery_id)
+
+    async def _mark_provider_failure(self, sid: str, delivery_id: str):
         failed = getattr(self, "_failed_provider_deliveries", None)
         if failed is None:
             failed = self._failed_provider_deliveries = set()
-        failed.add(principal.delivery_id)
+        failed.add(delivery_id)
         await self._delivery.mark(
-            self._get_sid(event), principal.delivery_id, "unconfirmed",
-            "provider did not return a normal response",
+            sid, delivery_id, "unconfirmed", "provider did not return a normal response",
         )
-        failed.discard(principal.delivery_id)
+        failed.discard(delivery_id)
 
     @on.llm_response(priority=Priority.HIGH)
     async def acknowledge_delivery(self, event: KiraMessageBatchEvent, resp: LLMResponse, *_):
@@ -291,13 +337,9 @@ class ReminderPlugin(BasePlugin):
         if principal.origin not in {EventOrigin.REMINDER_FIRE, EventOrigin.AUTONOMY_FOLLOWUP_DUE}:
             return
         sid = self._get_sid(event)
-        failed = getattr(self, "_failed_provider_deliveries", set())
-        if principal.delivery_id in failed:
-            await self._delivery.mark(
-                sid, principal.delivery_id, "unconfirmed",
-                "provider did not return a normal response",
-            )
-            failed.discard(principal.delivery_id)
+        failed = getattr(self, "_failed_provider_deliveries", ())
+        if getattr(resp, "status", "success") != "success" or principal.delivery_id in failed:
+            await self._mark_provider_failure(sid, principal.delivery_id)
             return
         entry = await self._delivery.mark(sid, principal.delivery_id, "llm_received")
         if entry and self._is_autonomous_reminder(entry.get("reminder") or {}):
@@ -350,17 +392,27 @@ class ReminderPlugin(BasePlugin):
         flat_cfg = self._flatten_config(cfg)
         return resolve_prompt(flat_cfg, "autonomous_usage_prompt", DEFAULT_AUTONOMOUS_USAGE_PROMPT)
 
-    def _filter_internal_event_tools(self, event: KiraMessageBatchEvent, req: LLMRequest):
-        marked = any(
+    @staticmethod
+    def _marked_internal(event) -> bool:
+        return any(
             isinstance(extra, dict) and ENVELOPE_NAMESPACE in extra
             for extra in [getattr(event, "extra", None), *[
                 getattr(message, "extra", None) for message in event_messages(event)
             ]]
         )
+
+    @staticmethod
+    def _reject_internal_event(event, req):
+        tool_set = getattr(req, "tool_set", None)
+        if tool_set is not None:
+            tool_set.remove(*(tool.name for tool in tool_set.tools))
+        event.stop()
+
+    def _filter_internal_event_tools(self, event: KiraMessageBatchEvent, req: LLMRequest):
         principal = self._get_principal(event)
-        if marked and not principal.trusted:
+        if self._marked_internal(event) and not principal.trusted:
             # Never promote a stale or mixed internal envelope into user authority.
-            event.stop()
+            self._reject_internal_event(event, req)
             logger.warning("[Reminder] Rejected untrusted or mixed internal event sid=%s", self._get_sid(event))
             return
         tool_set = getattr(req, "tool_set", None)
@@ -372,10 +424,18 @@ class ReminderPlugin(BasePlugin):
             return
         if not (principal.trusted and principal.kind is PrincipalKind.BOT and principal.is_autonomy_event):
             return
-        if self.config.autonomy_mode == "off":
-            tool_set.remove(*(tool.name for tool in tools))
-            event.stop()
+        if (not self.config.autonomy_enabled or principal.session_id not in self.config.allowed_sessions
+                or self.config.autonomy_mode == "off"
+                or (self.config.autonomy_mode == "observe"
+                    and principal.origin is EventOrigin.AUTONOMY_FOLLOWUP_DUE)):
+            self._reject_internal_event(event, req)
             return
+        allowed = self._autonomy_tools(principal)
+        disabled = [tool.name for tool in tools if getattr(tool, "name", "") not in allowed]
+        if disabled:
+            tool_set.remove(*disabled)
+
+    def _autonomy_tools(self, principal: PrincipalContext) -> set[str]:
         allowed = self.config.effective_autonomy_tools()
         if (
             principal.session_id in getattr(self.config, "allowed_sessions", [])
@@ -384,9 +444,7 @@ class ReminderPlugin(BasePlugin):
             allowed.update({"list_delivery_issues", "review_delivery_issue"})
         if self.config.autonomy_mode == "observe":
             allowed &= {"list_reminders", "list_autonomous_intents", "list_delivery_issues"}
-        disabled = [tool.name for tool in tools if getattr(tool, "name", "") not in allowed]
-        if disabled:
-            tool_set.remove(*disabled)
+        return allowed
 
     def _autonomy_coordinator(self) -> AutonomyCoordinator:
         return AutonomyCoordinator(
@@ -534,6 +592,9 @@ class ReminderPlugin(BasePlugin):
         except ReminderStorageError as error:
             logger.error(f"[Reminder][Autonomous] 自主意图操作失败: {error}")
             return f"❌ 自主状态数据不可用，原文件已保留: {error}"
+        except (OSError, RuntimeError) as error:
+            logger.error(f"[Reminder][Autonomous] 自主意图提交失败: {error}")
+            return f"❌ 自主意图提交失败: {error}"
 
     async def _remove_autonomous_reminders(
         self,
@@ -586,9 +647,21 @@ class ReminderPlugin(BasePlugin):
             data = await self._storage.load()
             reminders = data.get(sid, [])
             scheduler = getattr(self, "_scheduler", None)
+            metadata = web_metadata(reminders)
+            if any(is_autonomous_reminder(record) for record in reminders):
+                coordinator = self._autonomy_coordinator()
+                try:
+                    state = await coordinator.load_state()
+                except ReminderStorageError:
+                    state = None
+                for record, meta in zip(reminders, metadata):
+                    if is_autonomous_reminder(record):
+                        meta["autonomy_blocked"] = state is None or not coordinator.permits(
+                            state, sid, followup=True, intent_id=str(record.get("intent_id") or ""),
+                        )
             return {"status": "ok", "server_timezone": str(get_local_now().astimezone().tzinfo), "data": [
-                dict(record, **metadata, **reminder_schedule_info(scheduler, record))
-                for record, metadata in zip(reminders, web_metadata(reminders))
+                dict(record, **meta, **reminder_schedule_info(scheduler, record))
+                for record, meta in zip(reminders, metadata)
             ]}
         except Exception as e:
             logger.error(f"[Reminder] WebUI 获取提醒列表失败: {e}")
@@ -598,7 +671,7 @@ class ReminderPlugin(BasePlugin):
     async def api_get_deliveries(self, session_id: str):
         try:
             sid = unquote(session_id)
-            await self._delivery.reconcile()
+            await self._delivery.reconcile(session_id=sid)
             principal = self._get_principal(self._build_web_event(sid))
             issues = await self._delivery.list_issues(
                 sid, principal, self._admin_acl(), self._allowed_autonomy_sessions(),
@@ -626,36 +699,28 @@ class ReminderPlugin(BasePlugin):
     async def api_confirm_delete_reminder(self, payload: dict):
         confirm_token = str(payload.get("confirm_token") or "").strip()
         if not confirm_token:
-            return {"status": "error", "msg": "缺少确认令牌"}
+            return {"status": "error", "code": "validation", "msg": "缺少确认令牌"}
 
-        sid = payload.get("session_id") or "webui:dm:web_admin_superuser"
-        fake_event = self._build_web_event(str(sid))
-        res = await self.confirm_delete_reminder(fake_event, confirm_token=confirm_token)
-        return {"status": "ok" if self._is_web_action_success(res) else "error", "msg": res}
+        sid = payload.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            return {"status": "error", "code": "validation", "msg": "缺少会话 ID"}
+        result = await self._reminder_service().confirm_delete_reminder(self._build_web_event(sid), confirm_token)
+        return result.as_response()
 
     @register.api("POST", "/reminders/{action}")
     async def api_action_reminders(self, action: str, payload: dict):
         if action in ("edit", "importance"):
             return await mutate_web_reminder(self, action, payload)
-        sid = payload.get("session_id")
-        job_id = payload.get("job_id")
-        force = payload.get("force", True)
-
-        if not sid or not job_id:
-            return {"status": "error", "msg": "缺少必要参数"}
-
-        fake_event = self._build_web_event(str(sid))
-
-        if action == "delete":
-            res = await self.delete_reminder(fake_event, job_id=job_id, force=force)
-        elif action == "pause":
-            res = await self.pause_reminder(fake_event, job_id=job_id)
-        elif action == "resume":
-            res = await self.resume_reminder(fake_event, job_id=job_id)
-        else:
-            return {"status": "error", "msg": "无效动作"}
-
-        return {"status": "ok" if self._is_web_action_success(res) else "error", "msg": res}
+        sid, job_id = payload.get("session_id"), payload.get("job_id")
+        if not isinstance(sid, str) or not isinstance(job_id, str) or not sid or not job_id:
+            return {"status": "error", "code": "validation", "msg": "缺少必要参数"}
+        service = self._reminder_service()
+        handler = {"delete": service.delete_reminder, "pause": service.pause_reminder,
+                   "resume": service.resume_reminder}.get(action)
+        if handler is None:
+            return {"status": "error", "code": "validation", "msg": "无效动作"}
+        result = await handler(self._build_web_event(sid), job_id=job_id)
+        return result.as_response()
 
     def _build_web_event(self, sid: str):
         class DummyWebEvent:
@@ -681,14 +746,6 @@ class ReminderPlugin(BasePlugin):
             capabilities={"reminder.manage", "reminder.action", "intent.manage"},
         )
         return DummyWebEvent(sid, envelope)
-
-    @staticmethod
-    def _is_web_action_success(result: str) -> bool:
-        error_markers = (
-            "❌", "拒绝", "出错", "错误", "找不到", "无效", "缺少",
-            "无法", "不支持", "请确认删除令牌", "重要提醒",
-        )
-        return not any(marker in result for marker in error_markers)
 
     async def _migrate_identity_schema(self):
         migrated = await migrate_identity_stores(self._storage, self._delivery_storage)
@@ -839,8 +896,11 @@ class ReminderPlugin(BasePlugin):
         return is_authorized(self._get_principal(event), self._authorized_acl())
 
     def _check_create_permission(self, event) -> tuple[bool, str]:
+        principal = self._get_principal(event)
+        if principal.kind is PrincipalKind.BOT and not self._is_autonomy_allowed_for_sid(principal.session_id):
+            return False, "❌ 当前会话未授权自主创建提醒。"
         if can_create_reminder(
-            self._get_principal(event),
+            principal,
             is_group=self._is_group_event(event),
             is_mentioned=self._is_event_mentioned(event),
             group_policy=self.config.group_create_policy,
@@ -863,6 +923,26 @@ class ReminderPlugin(BasePlugin):
             return True, ""
         return False, "❌ 权限拒绝：当前 action_policy 不允许该主体设置自动动作。"
 
+    def _can_publish_action(self, sid: str, reminder: dict) -> bool:
+        # Old records have no distinct action author. Use the scoped owner conservatively.
+        author = reminder.get("action_author")
+        if author is None:
+            author = {"type": reminder.get("owner_type"), "id": reminder.get("owner_id"),
+                      "adapter": reminder.get("owner_adapter_name", "")}
+        if not isinstance(author, dict) or not author.get("id"):
+            return False
+        if author.get("type") == PrincipalKind.WEB.value:
+            return author["id"] == "web:authenticated-admin"
+        if author.get("type") != PrincipalKind.USER.value:
+            return False
+        principal = PrincipalContext(
+            PrincipalKind.USER, str(author["id"]), session_id=sid, adapter_name=str(author.get("adapter") or ""),
+        )
+        return can_set_action(
+            principal, action_policy=self.config.action_policy, admin_users=self._admin_acl(),
+            autonomy_mode=self.config.autonomy_mode,
+        )
+
     async def _health_check_loop(self):
         """Keep the current scheduler running and restore jobs after restart."""
         await self._scheduler_service().health_check_loop()
@@ -878,7 +958,11 @@ class ReminderPlugin(BasePlugin):
             build_autonomous_notice_text=self._build_autonomous_notice_text,
             publish_immediate_notice=self._publish_immediate_notice,
             get_autonomy_mode=lambda: self.config.autonomy_mode,
-            mark_autonomous_followup_fired=self._mark_autonomous_followup_fired,
+            allow_followup=lambda sid, intent_id: self._autonomy_coordinator().permits_event(
+                sid, followup=True, intent_id=intent_id,
+            ),
+            restart_autonomy=self._start_autonomous_jobs,
+            can_publish_action=self._can_publish_action,
         )
 
     async def _restore_jobs(self):
@@ -901,11 +985,12 @@ class ReminderPlugin(BasePlugin):
         delegated_owner_id: str = "",
         capabilities: Optional[set[str]] = None,
         delivery_id: str = "",
+        intent_id: str = "",
     ):
         """Publish a scheduled event independently from pending user messages."""
         cur_time = int(time.time())
-        parts = session.split(":")
-        if len(parts) != 3:
+        parts = session.split(":", 2)
+        if len(parts) != 3 or parts[1] not in {"gm", "dm"} or not parts[2]:
             raise ValueError(f"Failed to parse session string: {session}")
 
         adapter_name, session_type, target_id = parts
@@ -940,6 +1025,7 @@ class ReminderPlugin(BasePlugin):
             delegated_owner_id=delegated_owner_id,
             capabilities=capabilities or set(),
             delivery_id=delivery_id,
+            intent_id=intent_id,
         )
         event_label = {
             EventOrigin.REMINDER_FIRE: "定时任务",
@@ -948,9 +1034,12 @@ class ReminderPlugin(BasePlugin):
             EventOrigin.AUTONOMY_RANDOM_CHECK: "随机自主检查",
         }.get(origin, "调度事件")
         notice_chain = MessageChain([Text(f"[{event_label}｜系统触发]\n"), *chain])
+        elements = getattr(adapter, "supported_elements", None)
+        if elements is None:
+            elements = adapter.message_types
         event = KiraMessageEvent(
+            elements,
             adapter=adapter.info,
-            message_types=adapter.message_types,
             message=KiraIMMessage(
                 timestamp=cur_time,
                 sender=User(
@@ -983,257 +1072,9 @@ class ReminderPlugin(BasePlugin):
 
     @on.im_message(priority=Priority.HIGH)
     async def handle_quick_command(self, event: KiraMessageEvent):
-        """绕过 LLM 的极速指令响应拦截器"""
-        if not event.message.chain or event.is_stopped:
-            return
-
-        # 提取纯文本
-        text = " ".join([m.text.strip() for m in event.message.chain if isinstance(m, Text)]).strip()
-        if not text:
-            return
-        if self._is_group_event(event) and not self._is_event_mentioned(event):
-            return
-
-        sid = self._get_sid(event)
-        
-        # --- 读取当前会话已有提醒列表用于下发的卡片绘制或序号映射 ---
-        try:
-            data = await self._storage.load()
-            reminders = data.get(sid, [])
-        except Exception:
-            reminders = []
-
-        # 0. 极简帮助菜单
-        if text in ["/r help", "/remind help", "-r help", "/待办 帮助", "/提醒 帮助", "/r h"]:
-            help_str = (
-                "[ 待办控制台 ]\n"
-                "/r : 查看列表\n"
-                "/r add 时间 内容\n"
-                "/r rm <序号> : 删除\n"
-                "/r pause <序号> : 暂停\n"
-                "/r resume <序号> : 恢复\n"
-                "/r view <序号> : 详情\n"
-                "*(别名: add为a/+, rm为-, view为v/i)*\n\n"
-                "[ 全景视图（超管） ]\n"
-                "/r all : 跨人员查看所有事项\n"
-                "/r view @xxx @某人 : 聚焦特定成员"
-            )
-            await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(help_str)]))
-            event.discard(force=True)
-            event.stop()
-            return
-
-        # 1. 独立极简卡片格式化 (Mac/CLI 高级质感)
-        list_triggers = ["/r", "/remind", "/提", "/待办", "-r list"]
-        if text in list_triggers or text in ["/r all", "/待办全部"]:
-            is_global_view = text in ["/r all", "/待办全部"]
-            
-            if is_global_view and not self._is_admin_user(event):
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text("❌ 拒绝执行：您没有全局查看权限。")]))
-                event.discard(force=True)
-                event.stop()
-                return
-
-            # 数据过滤隔离
-            filtered_reminders = []
-            for r in reminders:
-                if is_global_view or can_view_reminder(
-                    self._get_principal(event),
-                    r,
-                    sid=sid,
-                    admin_users=self._admin_acl(),
-                ):
-                    filtered_reminders.append(r)
-
-            if not filtered_reminders:
-                view_type = "全系群落" if is_global_view else "您的私有"
-                result_str = f"[ 待办列表 ({view_type}) ]\n空空如也"
-            else:
-                title = "[ 全景穿梭视图 (上帝模式) ]" if is_global_view else "[ 可访问待办列表 ]"
-                lines = [title]
-                
-                # 如果是上帝模式，最好按人物聚类
-                if is_global_view:
-                    from itertools import groupby
-                    sorted_rems = sorted(filtered_reminders, key=lambda x: x.get('creator_name', '未知'))
-                    for creator, group in groupby(sorted_rems, key=lambda x: x.get('creator_name', '未知')):
-                        lines.append(f"\n👥 {creator}")
-                        for r in group:
-                            idx = reminders.index(r) + 1
-                            lines.append(f"  {idx}. {r.get('content', '')[:20]}.. ({r.get('time', '')})")
-                else:
-                    for r in filtered_reminders:
-                        i = reminders.index(r) + 1  # 保持原有索引用于极短删除映射
-                        status = " (已暂停)" if r.get("paused") else ""
-                        cate_str = f"[{r['category']}] " if r.get("category") else ""
-                        
-                        rep_map = {"none": "单次", "daily": "每天", "weekly": "每周", "monthly": "每月", "yearly": "每年", "interval": f"每{r.get('interval_minutes', 30)}分"}
-                        rep_str = f" · {rep_map.get(r.get('repeat', 'none'), '单次')}"
-                        imp_str = " ⭐" if r.get("important") else ""
-                        
-                        lines.append("")
-                        lines.append(f"{i}. {r.get('time', '未知')}{rep_str}")
-                        
-                        raw_content = r.get('content', '')
-                        disp_content = raw_content[:40] + "..." if len(raw_content) > 40 else raw_content
-                        lines.append(f"   {cate_str}{disp_content}{imp_str}{status}")
-                        
-                result_str = "\n".join(lines)
-            
-            await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(result_str)]))
-            event.discard(force=True)
-            event.stop()
-            return
-
-        # 1.5 查阅特定人员清单
-        if text.startswith("/待办查 ") or text.startswith("/r view @"):
-            if not self._is_admin_user(event):
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text("❌ 拒绝执行：这是管理员专属探查工具。")]))
-                event.discard(force=True)
-                event.stop()
-                return
-                
-            match_name = text.split(" ", 1)[1].strip().lstrip("@")
-            targets = [r for r in reminders if match_name.lower() in r.get("creator_name", "").lower()]
-            if not targets:
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(f"未找到与 [{match_name}] 相关的日程。")]))
-                event.discard(force=True)
-                event.stop()
-                return
-                
-            lines = [f"🔍 [ 聚焦透视: {match_name} ]"]
-            for r in targets:
-                i = reminders.index(r) + 1
-                lines.append(f"\n{i}. {r.get('time', '')} - {r.get('content', '')[:30]}...")
-            
-            await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text("\n".join(lines))]))
-            event.discard(force=True)
-            event.stop()
-            return
-
-        # 2. 规范化指令前缀，解析子命令与参数
-        parts = text.split()
-        if len(parts) >= 2:
-            action_cmd = parts[0]
-            action_arg = parts[1]
-            
-            # 若第一段是体系主词 (如 /r, /待办)，则将第二段视作子命令
-            if action_cmd in list_triggers and len(parts) >= 3:
-                # 兼容中文及英文短拼
-                sub_cmd_map = {
-                    "删除": "/rm", "rm": "/rm", "d": "/rm", "-": "/rm",
-                    "暂停": "/pause", "pause": "/pause", "p": "/pause",
-                    "恢复": "/resume", "resume": "/resume", "re": "/resume",
-                    "查看": "/view", "view": "/view", "v": "/view", "i": "/view", "info": "/view"
-                }
-                if parts[1] in sub_cmd_map:
-                    action_cmd = sub_cmd_map[parts[1]]
-                    action_arg = parts[2]
-
-            # 3. 解析操作目标：支持用极短序号代替长 job_id
-            job_id_target = action_arg
-            if action_arg.isdigit():
-                idx = int(action_arg) - 1
-                if 0 <= idx < len(reminders):
-                    job_id_target = reminders[idx].get("job_id")
-                else:
-                    msg = f"找不到序号: {action_arg}"
-                    if action_cmd in ["/rm", "-rm", "/删除", "/pause", "-pause", "/暂停", "/resume", "-resume", "/恢复", "/view", "-view", "/查看", "/v", "/i"]:
-                        await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(msg)]))
-                        event.discard(force=True)
-                        event.stop()
-                        return
-
-            # 执行删除指令
-            if action_cmd in ["/rm", "-rm", "/删除"]:
-                result_str = await self.delete_reminder(event, job_id=job_id_target)
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(result_str)]))
-                event.discard(force=True)
-                event.stop()
-                return
-
-            # 执行暂停指令
-            if action_cmd in ["/pause", "-pause", "/暂停"]:
-                result_str = await self.pause_reminder(event, job_id=job_id_target)
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(result_str)]))
-                event.discard(force=True)
-                event.stop()
-                return
-                
-            # 执行恢复指令
-            if action_cmd in ["/resume", "-resume", "/恢复"]:
-                result_str = await self.resume_reminder(event, job_id=job_id_target)
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(result_str)]))
-                event.discard(force=True)
-                event.stop()
-                return
-
-            # 执行查看详情指令
-            if action_cmd in ["/view", "-view", "/查看", "/v", "-v", "/i"]:
-                target_r = next((r for r in reminders if r.get("job_id") == job_id_target), None)
-                if not target_r:
-                    result_str = f"找不到任务: {job_id_target}"
-                elif not self._check_permission(event, target_r, ReminderOperation.VIEW):
-                    result_str = "❌ 权限拒绝：您无权查看该任务。"
-                else:
-                    rep_map = {"none": "单次", "daily": "每天", "weekly": "每周", "monthly": "每月", "yearly": "每年", "interval": f"每{target_r.get('interval_minutes', 30)}分"}
-                    rep_str = rep_map.get(target_r.get('repeat', 'none'), '单次')
-                    status = "已暂停" if target_r.get("paused") else "活动中"
-                    cate = target_r.get('category', '无分类')
-                    imp = "是" if target_r.get('important') else "否"
-                    full_content = target_r.get('content', '')
-                    result_str = (
-                        f"[ 任务详情 ]\n"
-                        f"时间: {target_r.get('time', '未知')}\n"
-                        f"频率: {rep_str}\n"
-                        f"状态: {status}\n"
-                        f"分类: {cate}\n"
-                        f"重要: {imp}\n"
-                        f"创建: {target_r.get('created_at', '未知')}\n"
-                        f"创建人: {target_r.get('creator_name', '未知')}\n"
-                        f"内容:\n{full_content}"
-                    )
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(result_str)]))
-                event.discard(force=True)
-                event.stop()
-                return
-
-        # 4. 处理快捷创建指令 (/r add, /添加待办, 等)
-        cmd_is_add = False
-        payload = ""
-        if text.startswith("/r add "):
-            cmd_is_add = True
-            payload = text[len("/r add "):].strip()
-        elif text.startswith("/r a "):
-            cmd_is_add = True
-            payload = text[len("/r a "):].strip()
-        elif text.startswith("/r + "):
-            cmd_is_add = True
-            payload = text[len("/r + "):].strip()
-        elif text.startswith("/添加待办 ") or text.startswith("/待办 添加 "):
-            cmd_is_add = True
-            prefix = "/添加待办 " if text.startswith("/添加待办 ") else "/待办 添加 "
-            payload = text[len(prefix):].strip()
-
-        if cmd_is_add:
-            parts = payload.split(" ", 2)
-            if len(parts) >= 3:
-                time_str = f"{parts[0]} {parts[1]}"
-                content = parts[2]
-                try:
-                    if "-" in time_str and ":" in time_str:
-                        res = await self.set_reminder(event, content=content, time=time_str)
-                        await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(res)]))
-                    else:
-                        await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text("时间格式需为 YYYY-MM-DD HH:MM")]))
-                except Exception as e:
-                    await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text(f"出错了: {e}")]))
-            else:
-                await self.ctx.message_processor.send_message_chain(session=sid, chain=MessageChain([Text("格式: /r add 2026-03-20 08:30 内容")]))
-            
-            event.discard(force=True)
-            event.stop()
-            return
+        if not hasattr(self, "_quick_commands"):
+            self._quick_commands = QuickCommands()
+        await self._quick_commands.handle(self, event)
 
     def _get_sid(self, event: KiraMessageBatchEvent) -> str:
         """获取会话 ID 并校验格式（adapter:type:id）"""
@@ -1383,7 +1224,7 @@ class ReminderPlugin(BasePlugin):
     async def _append_delivery_status(self, event, result):
         if self._has_mixed_senders(event):
             return result
-        await self._delivery.reconcile()
+        await self._delivery.reconcile(session_id=self._get_sid(event))
         issues = await self._delivery.list_issues(
             self._get_sid(event), self._get_principal(event), self._admin_acl(),
             self._allowed_autonomy_sessions(), include_awaiting=True,
@@ -1566,7 +1407,8 @@ class ReminderPlugin(BasePlugin):
         if not requires_source_selection(event):
             principal = self._get_principal(event)
             if principal.trusted and principal.kind is PrincipalKind.WEB:
-                return await self._reminder_service().confirm_delete_reminder(event, confirm_token)
+                result = await self._reminder_service().confirm_delete_reminder(event, confirm_token)
+                return result.message
         return await self._confirmation_routes().confirm(event, confirm_token)
 
     @register_tool(
@@ -1669,7 +1511,7 @@ class ReminderPlugin(BasePlugin):
 
     async def _list_delivery_issues(self, event):
         sid = self._get_sid(event)
-        await self._delivery.reconcile()
+        await self._delivery.reconcile(session_id=sid)
         issues = await self._delivery.list_issues(
             sid, self._get_principal(event), self._admin_acl(),
             self._allowed_autonomy_sessions(),

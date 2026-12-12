@@ -87,7 +87,7 @@ createApp({
         // Counts reflect the filtered view.
         const pendingJobIds = computed(() => new Set(deliveryIssues.value.map(issue => issue.job_id)))
         const activeCount = computed(() => deliveryStatusKnown.value
-            ? filteredReminders.value.filter(r => !r.paused && !r.is_overdue_once
+            ? filteredReminders.value.filter(r => !r.paused && !r.intent_suspended && !r.autonomy_blocked && !r.is_overdue_once
                 && !['missing', 'unavailable'].includes(r.schedule_status)).length : null)
         const pausedCount = computed(() => filteredReminders.value.filter(r => r.paused).length)
         const importantCount = computed(() => filteredReminders.value.filter(r => r.important).length)
@@ -300,7 +300,8 @@ createApp({
                     if (sessionId.value.trim() === payload.session_id) await fetchReminders(true)
                 } else {
                     const message = typeof data.msg === 'string' ? data.msg : t('invalidResponse')
-                    if (endpoint === 'reminders/delete' && message.includes('请确认删除令牌')
+                    if (endpoint === 'reminders/delete' && data.code === 'confirmation_required'
+                        && typeof data.confirm_token === 'string' && data.confirm_token
                         && sessionId.value.trim() === payload.session_id) {
                         openModal({kind: 'token', sid: payload.session_id, jobId: payload.job_id}, message)
                     } else {

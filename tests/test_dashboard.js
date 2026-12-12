@@ -293,7 +293,7 @@ test('late delivery response cannot overwrite a new session', async () => {
 
 test('important deletion retains backend token challenge and validation', async () => {
     const h = dashboard({ post: endpoint => endpoint === 'reminders/delete'
-        ? { status: 'error', msg: '重要提醒\n请确认删除令牌: abc' } : { status: 'ok', msg: 'done' } })
+        ? { status: 'error', code: 'confirmation_required', confirm_token: 'abc', msg: 'Token: abc' } : { status: 'ok', msg: 'done' } })
     await h.load(); await h.ui.doAction('delete', 'job1')
     assert.equal(h.posts().length, 0)
     await h.ui.confirmDelete()
@@ -609,7 +609,7 @@ test('closing a dialog restores focus without scrolling and does not reuse stale
 
 test('token dialog keeps original trigger focus and restores only after submission unlocks', async () => {
     const h = dashboard({ post: endpoint => endpoint === 'reminders/delete'
-        ? { status: 'error', msg: '请确认删除令牌: abc' } : { status: 'ok', msg: 'done' } })
+        ? { status: 'error', code: 'confirmation_required', confirm_token: 'abc', msg: 'Token: abc' } : { status: 'ok', msg: 'done' } })
     await h.load()
     const focuses = []
     h.scope.document.activeElement = {
@@ -915,4 +915,24 @@ test('toast styling avoids background blur and white hover fills without removin
     assert(close.includes('hover:text-white'))
     assert(!close.includes('hover:bg-'))
     assert.match(css, /button:focus-visible\s*\{[^}]*outline:\s*2px solid/)
+})
+
+test('autonomous reminders blocked by configuration or intent are not active', async () => {
+    const h = dashboard()
+    await h.load()
+    h.ui.reminders.value = [
+        { ...record('one'), autonomy_blocked: true },
+        { ...record('two'), intent_suspended: true },
+        record('three'),
+    ]
+    assert.equal(h.ui.activeCount.value, 1)
+})
+
+test('error text cannot initiate a token challenge', async () => {
+    const h = dashboard({ post: () => ({ status: 'error', code: 'not_found', msg: '请确认删除令牌: wrong' }) })
+    await h.load()
+    await h.ui.doAction('delete', 'job1')
+    await h.ui.confirmDelete()
+    assert.equal(h.ui.needsDeleteToken.value, false)
+    assert.equal(h.posts().length, 1)
 })

@@ -152,6 +152,7 @@
                             <span v-if="task.important" class="shrink-0 text-yellow-400 text-sm" title="重要提醒"><i class="fa-solid fa-star"></i></span>
                             <span class="max-w-full content-wrap text-xs px-3 py-1 rounded-full bg-white/10 text-gray-200 backdrop-blur-md uppercase tracking-wide">{{ task.is_random ? t('randomTask') : formatRepeat(task.repeat, task.interval_minutes) }}</span>
                             <span v-if="task.category" class="min-w-0 max-w-full content-wrap text-xs px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">{{ task.category }}</span>
+                            <span v-if="task.intent_suspended || task.autonomy_blocked" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('autonomyBlocked') }}</span>
                             <span v-if="task.paused" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('schedulePaused') }}</span>
                             <span v-if="task.is_overdue_once" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('overdueOnce') }}</span>
                             <span v-if="pendingJobIds.has(task.job_id)" class="text-xs px-3 py-1 rounded-full bg-yellow-500/20 text-yellow-200">待确认投递</span>
@@ -301,7 +302,7 @@
     </div>
 
     <p id="startup-fallback" role="status">正在加载提醒页面；若长时间停留，请检查网络并刷新。<br>Loading reminders; if this persists, check the network and refresh.</p>
-    <script src="./i18n.js?v=e210fe2ac200"></script>
-    <script src="./app.js?v=a9c0ef7822bb"></script>
+    <script src="./i18n.js?v=0037a044def0"></script>
+    <script src="./app.js?v=23cd42ffae3c"></script>
 </body>
 </html>

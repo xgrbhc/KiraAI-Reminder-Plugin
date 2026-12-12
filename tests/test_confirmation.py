@@ -324,6 +324,8 @@ def test_autonomous_cleanup_cannot_remove_important_followups(plugin, operation)
     async def run():
         coordinator = plugin._autonomy_coordinator()
         sid = "QQ:gm:group-1"
+        plugin.config.autonomy_enabled = True
+        plugin.config.allowed_sessions = [sid]
         await coordinator.create_intent(sid, "test")
         state = await plugin._autonomy_storage.load()
         intent_id = state["sessions"][sid]["intents"][0]["id"]

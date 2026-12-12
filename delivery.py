@@ -209,10 +209,22 @@ class DeliveryTracker:
                     if r.get("job_id") != job_id or r != reminder
                 ]
 
-    async def reconcile(self, *, startup: bool = False) -> None:
+    async def pending_snapshot_is_current(self, sid: str, delivery_id: str) -> bool:
+        """Reject a notice still in the event queue after cancellation or replacement."""
+        ledger = await self.ledger.load()
+        entry = next((item for item in ledger.get(sid, []) if item.get("delivery_id") == delivery_id), None)
+        if not entry or entry.get("status") != "awaiting_llm":
+            return False
+        current = (await self.reminders.load()).get(sid, [])
+        return entry.get("reminder") in current
+
+    async def reconcile(self, *, startup: bool = False, session_id: str | None = None) -> None:
         """Keep old overdue reminders visible; never replay ambiguous events."""
         reminders = await self.reminders.load()
         ledger_snapshot = await self.ledger.load()
+        if session_id is not None:
+            reminders = {session_id: reminders.get(session_id, [])}
+            ledger_snapshot = {session_id: ledger_snapshot.get(session_id, [])}
         now = _now()
         overdue_cutoff = now if startup else now - ACK_TIMEOUT
         needs_update = any(self._merge_repeat_issues(entries) for entries in ledger_snapshot.values())
@@ -253,6 +265,8 @@ class DeliveryTracker:
         confirmed: list[tuple[str, dict]] = []
         async with self.ledger.modify() as state:
             for sid, entries in state.items():
+                if session_id is not None and sid != session_id:
+                    continue
                 current_by_job = {
                     str(item.get("job_id") or ""): item for item in reminders.get(sid, [])
                 }

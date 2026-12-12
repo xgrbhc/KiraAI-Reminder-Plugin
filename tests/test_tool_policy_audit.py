@@ -6,14 +6,17 @@ from types import SimpleNamespace
 import pytest
 
 from core.agent.func_tool_manager import FuncToolManager
+from core.agent.im_tool_executor import IMToolExecutor
 from core.provider import LLMRequest, LLMResponse
 from _events import batch, message
 
 
 @pytest.fixture
-def subject(reminder_main):
-    plugin = reminder_main.ReminderPlugin.__new__(reminder_main.ReminderPlugin)
-    plugin.config = reminder_main.ReminderConfig(autonomy_mode="plan_only")
+def subject(reminder_main, tmp_path):
+    plugin = reminder_main.ReminderPlugin(
+        SimpleNamespace(get_plugin_data_dir=lambda: tmp_path),
+        {"autonomy_mode": "plan_only", "autonomy_enabled": True, "allowed_sessions": ["QQ:gm:group-1"]},
+    )
     plugin._identity = reminder_main.IdentityResolver("audit-secret")
     return plugin
 
@@ -29,7 +32,7 @@ def internal(subject, module, *, kind="BOT", secret=None):
 
 
 def manager():
-    mgr = FuncToolManager(SimpleNamespace(get_config=lambda *_: None))
+    mgr = FuncToolManager()
     async def harmless(_event, **_kwargs):
         return "audit tool executed"
     for name in ("exec", "poke", "schedule_intent_followup", "list_reminders"):
@@ -107,7 +110,7 @@ def test_missing_tool_errors_repeat_but_allowed_tool_executes(subject, reminder_
         for name in ("exec", "exec", "schedule_intent_followup", "poke"):
             resp = LLMResponse("")
             resp.tool_calls = [{"id": name, "function": {"name": name, "arguments": "{}"}}]
-            await mgr.execute_tool(event, resp, tool_set=req.tool_set)
+            await IMToolExecutor(event).execute_tools(resp, req.tool_set, config=mgr.config)
             content = resp.tool_results[0]["content"]
             if name == "schedule_intent_followup":
                 assert content == "audit tool executed"
@@ -129,7 +132,7 @@ def test_notice_is_routed_without_consuming_pending_user(subject, reminder_main,
         published = []
         async def publish(event):
             published.append(event)
-        adapter = SimpleNamespace(info=SimpleNamespace(name="QQ"), message_types=[], config={"self_id": "bot-1"})
+        adapter = SimpleNamespace(info=SimpleNamespace(name="QQ"), supported_elements=[], config={"self_id": "bot-1"})
         subject.ctx = SimpleNamespace(
             adapter_mgr=SimpleNamespace(get_adapter=lambda _: adapter),
             event_bus=SimpleNamespace(publish=publish),
@@ -146,7 +149,7 @@ def test_notice_is_routed_without_consuming_pending_user(subject, reminder_main,
         assert notice.message.chain[0].text == f"[{label}｜系统触发]\n"
         buffers = SessionBufferManager()
         buffers.get_buffer(notice.session.sid).add(KiraMessageEvent(
-            message_types=[], timestamp=notice.timestamp, message=message(), adapter=adapter.info,
+            supported_elements=[], timestamp=notice.timestamp, message=message(), adapter=adapter.info,
         ))
         await RouteStage().run(SimpleNamespace(
             services=SimpleNamespace(message_buffer=buffers, event_bus=subject.ctx.event_bus),

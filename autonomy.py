@@ -32,7 +32,7 @@ from .identity import (
     adapter_from_session_id, build_bot_principal_id,
 )
 from .job_sync import reminder_job_commit
-from .storage import ReminderStorage, ReminderStorageError
+from .storage import ReminderStorage, ReminderStorageError, modify_followups
 from .time_utils import get_local_now, parse_time_string
 
 
@@ -190,6 +190,24 @@ class AutonomyCoordinator:
         state = await self._autonomy_storage.load()
         return ensure_autonomy_root(state)
 
+    def permits(self, state: dict, sid: str, *, followup: bool, intent_id: str = "") -> bool:
+        if sid not in self.allowed_sessions() or (followup and self.config.autonomy_mode == "observe"):
+            return False
+        session = state["sessions"].get(sid, {})
+        if session.get("enabled", True) is not True:
+            return False
+        if not intent_id:
+            return True
+        intent = find_intent(session, intent_id)
+        return intent is not None and intent.get("status", "active") in ("active", "waiting_confirmation")
+
+    async def permits_event(self, sid: str, *, followup: bool, intent_id: str = "") -> bool:
+        try:
+            state = await self.load_state()
+        except ReminderStorageError:
+            return False
+        return self.permits(state, sid, followup=followup, intent_id=intent_id)
+
     async def start_jobs(self) -> None:
         scheduler = self._get_scheduler()
         if not scheduler or not self.enabled():
@@ -298,6 +316,7 @@ class AutonomyCoordinator:
             origin=origin_by_trigger.get(trigger_type, EventOrigin.AUTONOMY_FOLLOWUP_DUE),
             principal_kind=PrincipalKind.BOT,
             capabilities=capabilities,
+            intent_id=str((intent or {}).get("id") or ""),
         )
 
     async def daily_cycle_job(self) -> None:
@@ -383,6 +402,15 @@ class AutonomyCoordinator:
                     continue
                 job_id = str(current_intent.get("next_check_job_id", ""))
                 if autonomous_reminder_exists(reminders_data, sid, job_id):
+                    continue
+                # A committed reminder may have been deleted or acknowledged. Never
+                # reconstruct it from a stale pointer as a second publication.
+                if current_intent.get("managed_followup_id") == job_id and job_id:
+                    async with self._autonomy_storage.modify() as latest:
+                        match = self._matching_followup(self._enabled_session(latest, sid), intent_id, schedule)
+                        if match is not None:
+                            match.update(next_check_at="", next_check_job_id="", updated_at=now_str())
+                            match.pop("managed_followup_id", None)
                     continue
                 try:
                     await self._publish_autonomous_notice(
@@ -498,6 +526,7 @@ class AutonomyCoordinator:
             if intent.get("next_check_job_id") == reminder.get("job_id"):
                 intent["next_check_at"] = ""
                 intent["next_check_job_id"] = ""
+                intent.pop("managed_followup_id", None)
             intent["updated_at"] = now_str()
 
     async def remove_autonomous_reminders(
@@ -610,34 +639,57 @@ class AutonomyCoordinator:
             except (TypeError, ValueError):
                 return "❌ priority 需要是 0~1 的数字"
 
-        async with self._autonomy_storage.modify() as state:
+        async with self._modify_followups(sid) as (state, data):
             session_state = ensure_autonomy_session(state, sid)
             intent = find_intent(session_state, intent_id)
             if not intent:
                 return f"找不到自主意图: {intent_id}"
+            if "status" in changes and changes["status"] != intent.get("status", "active"):
+                self._suspend_followups(data, sid, intent_id, changes["status"] in ("paused", "closed"))
             changes["updated_at"] = now_str()
             intent.update(changes)
             return f"已更新自主意图: {intent.get('title', intent_id)}"
+
+    def _modify_followups(self, sid: str):
+        return modify_followups(self._autonomy_storage, self._storage, self._job_commit(sid))
+
+    @staticmethod
+    def _suspend_followups(data: dict, sid: str, intent_id: str, suspended: bool) -> None:
+        for record in data.get(sid, []):
+            if record.get("intent_id") != intent_id or not is_autonomous_reminder(record):
+                continue
+            # Keep a user's explicit pause independent from the intent lifecycle.
+            if suspended:
+                record["intent_suspended"] = True
+            else:
+                record.pop("intent_suspended", None)
+            record["schedule_revision"] = uuid.uuid4().hex
 
     async def close_intent(
         self, sid: str, intent_id: str, cancel_followup: bool = True
     ) -> str:
         removed = 0
-        async with self._autonomy_storage.modify() as state:
+        async with self._modify_followups(sid) as (state, data):
             session_state = ensure_autonomy_session(state, sid)
             intent = find_intent(session_state, intent_id)
             if not intent:
                 return f"找不到自主意图: {intent_id}"
             if cancel_followup:
-                try:
-                    removed = await self.remove_autonomous_reminders(sid, intent_id=intent_id)
-                except ValueError as error:
-                    return f"❌ {error}"
+                records = data.get(sid, [])
+                targets = [r for r in records if is_autonomous_reminder(r) and r.get("intent_id") == intent_id]
+                if any(r.get("important") for r in targets):
+                    return "❌ 关联提醒已标记重要，请先确认删除或取消重要标记"
+                removed = len(targets)
+                if removed:
+                    data[sid] = [r for r in records if r not in targets]
+            else:
+                self._suspend_followups(data, sid, intent_id, True)
             intent["status"] = "closed"
             intent["closed_at"] = now_str()
             intent["updated_at"] = now_str()
             intent["next_check_at"] = ""
             intent["next_check_job_id"] = ""
+            intent.pop("managed_followup_id", None)
         suffix = f"，已取消 {removed} 个后续检查提醒" if removed else ""
         return f"已关闭自主意图: {intent_id}{suffix}"
 
@@ -657,67 +709,66 @@ class AutonomyCoordinator:
         if trigger_time <= get_local_now():
             return "❌ 不能设置过去的跟进时间"
 
-        state = await self.load_state()
-        session_state = ensure_autonomy_session(state, sid)
-        intent = find_intent(session_state, intent_id)
-        if not intent:
-            return f"找不到自主意图: {intent_id}"
-        if intent.get("status") == "closed":
-            return "❌ 不能为已关闭意图安排跟进"
-
-        batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f")
-        job_id = f"autonomous_{sid}_{intent_id}_{batch_ts}"
-        followup_content = str(content or "").strip() or f"检查自主意图进展: {intent.get('title', intent_id)}"
-        adapter_name = adapter_from_session_id(sid)
-        creator_id = build_bot_principal_id(adapter_name, principal.bot_id or "unknown")
-        reminder = {
-            "content": followup_content,
-            "time": trigger_time.strftime("%Y-%m-%d %H:%M"),
-            "repeat": "none",
-            "job_id": job_id,
-            "created_at": now_str(),
-            "creator_id": creator_id,
-            "creator_name": "自主意图循环",
-            "session_type": "gm" if ":gm:" in sid else "dm",
-            "category": "自主规划",
-            "source": AUTONOMOUS_SOURCE,
-            "intent_id": intent_id,
-            "intent_title": intent.get("title", ""),
-            "intent_notes": intent.get("notes", ""),
-            "identity_schema": IDENTITY_SCHEMA_VERSION,
-            "owner_type": PrincipalKind.BOT.value,
-            "owner_id": creator_id,
-            "owner_adapter_name": adapter_name,
-            "owner_name": "自主意图循环",
-            "created_by_type": principal.kind.value,
-            "created_by_id": principal.principal_id,
-            "created_by_adapter_name": principal.adapter_scope,
-            "origin": principal.origin.value,
-            "managed_by": AUTONOMOUS_MANAGER,
-            "visibility": "session_readonly",
-            "visible_output_policy": self.config.visible_output_policy,
-        }
-
         try:
-            async with self._storage.modify(after_save=self._job_commit(sid)) as data:
+            async with self._modify_followups(sid) as (state, data):
+                session_state = ensure_autonomy_session(state, sid)
+                intent = find_intent(session_state, intent_id)
+                if not intent:
+                    return f"找不到自主意图: {intent_id}"
+                if not self.permits(state, sid, followup=True, intent_id=intent_id):
+                    return "❌ 当前会话或意图不允许安排跟进"
+
+                batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f")
+                job_id = f"autonomous_{sid}_{intent_id}_{batch_ts}_{uuid.uuid4().hex[:8]}"
+                followup_content = str(content or "").strip() or f"检查自主意图进展: {intent.get('title', intent_id)}"
+                adapter_name = adapter_from_session_id(sid)
+                creator_id = build_bot_principal_id(adapter_name, principal.bot_id or "unknown")
+                reminder = {
+                    "content": followup_content,
+                    "time": trigger_time.strftime("%Y-%m-%d %H:%M"),
+                    "repeat": "none",
+                    "job_id": job_id,
+                    "created_at": now_str(),
+                    "creator_id": creator_id,
+                    "creator_name": "自主意图循环",
+                    "session_type": "gm" if ":gm:" in sid else "dm",
+                    "category": "自主规划",
+                    "source": AUTONOMOUS_SOURCE,
+                    "intent_id": intent_id,
+                    "intent_title": intent.get("title", ""),
+                    "intent_notes": intent.get("notes", ""),
+                    "identity_schema": IDENTITY_SCHEMA_VERSION,
+                    "owner_type": PrincipalKind.BOT.value,
+                    "owner_id": creator_id,
+                    "owner_adapter_name": adapter_name,
+                    "owner_name": "自主意图循环",
+                    "created_by_type": principal.kind.value,
+                    "created_by_id": principal.principal_id,
+                    "created_by_adapter_name": principal.adapter_scope,
+                    "origin": principal.origin.value,
+                    "managed_by": AUTONOMOUS_MANAGER,
+                    "visibility": "session_readonly",
+                    "visible_output_policy": self.config.visible_output_policy,
+                }
+
                 reminders = data.setdefault(sid, [])
                 targets = [r for r in reminders if replace_existing
                            and is_autonomous_reminder(r) and r.get("intent_id") == intent_id]
                 if any(r.get("important") for r in targets):
                     return "❌ 关联提醒已标记重要，请先确认删除或取消重要标记"
                 data[sid] = [r for r in reminders if r not in targets] + [reminder]
+                intent.update({
+                    "next_check_at": reminder["time"],
+                    "next_check_job_id": job_id,
+                    "managed_followup_id": job_id,
+                    "followup_content": followup_content,
+                    "updated_at": now_str(),
+                })
+        except ReminderStorageError:
+            raise
         except Exception as error:
             logger.error(f"[Reminder] Follow-up scheduling failed: {error}")
             return f"❌ 安排自主跟进失败: {error}"
-
-        async with self._autonomy_storage.modify() as state_to_save:
-            session_state = ensure_autonomy_session(state_to_save, sid)
-            intent_to_save = find_intent(session_state, intent_id)
-            if intent_to_save:
-                intent_to_save["next_check_at"] = reminder["time"]
-                intent_to_save["next_check_job_id"] = job_id
-                intent_to_save["followup_content"] = followup_content
-                intent_to_save["updated_at"] = now_str()
 
         return (
             f"已安排自主跟进: {intent.get('title', intent_id)}\n"

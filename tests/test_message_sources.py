@@ -32,7 +32,7 @@ def message(user_id="alice", *, mentioned=True, text="稍后提醒喝水", **kwa
 
 def batch(*messages, adapter="QQ", **kwargs):
     return KiraMessageBatchEvent(
-        message_types=[], timestamp=1, adapter=SimpleNamespace(name=adapter),
+        supported_elements=[], timestamp=1, adapter=SimpleNamespace(name=adapter),
         session=Session(adapter, "gm", "group-1"), messages=list(messages), **kwargs,
     )
 

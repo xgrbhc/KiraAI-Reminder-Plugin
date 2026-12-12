@@ -1,6 +1,7 @@
 """Shared fixtures for the reminder plugin contract tests."""
 
 import os
+import tempfile
 import sys
 from pathlib import Path
 
@@ -9,12 +10,15 @@ import pytest
 from _loader import PLUGIN_DIR, load_plugin_module
 
 
-KIRA_ROOT = PLUGIN_DIR.parents[2]
-if (KIRA_ROOT / "core").is_dir() and str(KIRA_ROOT) not in sys.path:
-    sys.path.insert(0, str(KIRA_ROOT))
+# Support both data/plugins/<id> and sibling checkouts. Keep test logs out of live data.
+for root in (PLUGIN_DIR.parent.parent.parent, PLUGIN_DIR.parent / "KiraAI"):
+    if (root / "core" / "plugin").is_dir():
+        sys.path.append(str(root))
+        break
 if Path.cwd() == PLUGIN_DIR:
-    # KiraAI resolves its logging and data paths relative to the process cwd.
-    os.chdir(KIRA_ROOT)
+    _runtime = tempfile.TemporaryDirectory(prefix="reminder-tests-")
+    Path(_runtime.name, "data").mkdir()
+    os.chdir(_runtime.name)
 
 
 @pytest.fixture(scope="session")
