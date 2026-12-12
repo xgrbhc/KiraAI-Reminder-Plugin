@@ -11,6 +11,7 @@ from test_autonomy_experience import SID, WHEN, bot_event
 from test_plan_tool_sources import LIST, MANAGE, confirm, mixed_request, seed, tools_for
 from test_sqlite_integration import LATER, publish_due_job
 from test_sqlite_integration import sqlite_runtime as sqlite_runtime
+from test_web_plans import apply, page, rejected, selection
 
 from core.agent.func_tool_manager import FuncToolManager
 from core.agent.hook_context import ToolCallContext
@@ -319,6 +320,54 @@ def test_unrelated_edits_do_not_void_approval(running):
                 json.loads(await invoke(LIST))["plans"][0]["plan_id"]
                 == result["plan_id"]
             )
+
+    asyncio.run(run())
+
+
+def test_chat_and_dashboard_share_one_version_and_schedule(running, tmp_path_factory):
+    backup = tmp_path_factory.mktemp("exports") / "paused"
+
+    async def run():
+        user = batch(message(group=None))
+        sid = user.sid
+        async with running(create=True) as plugin:
+            invoke = await tools_for(plugin, user)
+            await plugin.set_reminder(user, "彩排", WHEN)
+            await plugin.set_reminder(user, "复盘", LATER, repeat="weekly")
+            first, second = [r["job_id"] for r in (await page(plugin))["available"]]
+            pid = json.loads(
+                await invoke(MANAGE, action="create", title="答辩", add=[first])
+            )["plan_id"]
+            old = selection(await page(plugin))
+            await invoke(MANAGE, action="change", plan_id=pid, revision=1, add=[second])
+            rejected(await plugin.api_action_plans("dissolve", old), "conflict")
+            await apply(plugin, "pause", selection(await page(plugin)))
+            stale = await invoke(MANAGE, action="dissolve", plan_id=pid, revision=2)
+            assert stale.startswith("❌") and not plugin._scheduler.get_jobs()
+            await plugin._storage.backend.export(backup)
+
+        store = load_plugin_module("sqlite_store")
+        fallback = store.sqlite_backup.read_json_fallback(backup)
+        records = json.loads(fallback[store.REMINDERS])[sid]
+        assert [r["job_id"] for r in records] == [first, second]
+        assert all(r["paused"] and "_plan_pause_id" not in r for r in records)
+        async with running() as plugin:
+            invoke = await tools_for(plugin, user)
+            detail = json.loads(await invoke(LIST, plan_id=pid))["plans"][0]
+            view = await page(plugin)
+            assert detail["revision"] == view["data"][0]["revision"] == 3
+            assert detail["paused"] and not plugin._scheduler.get_jobs()
+            chat, web = await asyncio.gather(
+                invoke(MANAGE, action="resume", plan_id=pid, revision=3),
+                plugin.api_action_plans("resume", selection(view)),
+            )
+            assert (not chat.startswith("❌")) + (web["status"] == "ok") == 1
+            detail = json.loads(await invoke(LIST, plan_id=pid))["plans"][0]
+            current = (await page(plugin))["data"][0]
+            assert detail["revision"] == current["revision"] == 4
+            assert detail["next_run_time"] == current["next_run_time"] == WHEN
+            assert {j.id for j in plugin._scheduler.get_jobs()} == {first, second}
+            plugin.ctx.event_bus.publish.assert_not_awaited()
 
     asyncio.run(run())
 
