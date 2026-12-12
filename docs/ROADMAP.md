@@ -4,7 +4,7 @@
 
 2026-12-13 更新。[AI 自有回看](SELF_CHECK.md)、[SQLite 独占接管与故障恢复](SQLITE_ADAPTER.md)和[单层计划服务](AUTONOMY_AND_PLANS.md#隔离实例中的单层计划)已完成本地隔离验证。尚未启用线上迁移，计划没有公开入口。按[使用规模](REQUIREMENTS.md#10-使用规模与验收重心2026-12-13)优先覆盖少于 100 条的场景，暂缓大批量压测和分页。
 
-下一步用“答辩准备”验证按需查询计划、查看最近安排、单项改期和整组暂停的体验。先区分计划暂停、意图暂停和单项暂停的恢复规则，再评估聊天入口及管理页。普通提醒不强制归组。并行保留[模型体验验收](MODEL_EVALUATION.md)。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。
+“答辩准备”已覆盖[最近安排、单项改期、整组暂停和恢复](AUTONOMY_AND_PLANS.md#最近安排与暂停恢复)。接下来在隔离实例验证[管理页与聊天入口](AUTONOMY_AND_PLANS.md#下一步的入口方案)。优先展示少量任务的真实时间与暂停原因，再设计按需查询及分组工具。普通提醒不强制归组。并行保留[模型体验验收](MODEL_EVALUATION.md)。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。
 
 ## 实施顺序
 

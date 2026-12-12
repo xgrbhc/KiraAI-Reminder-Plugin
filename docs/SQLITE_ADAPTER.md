@@ -23,7 +23,9 @@ copy = await SQLiteStore.create(root / "restored.db", backup=root / "latest")
 await copy.close()
 ```
 
-省略来源可创建空库。重新打开用 `SQLiteStore.open(path)`。缺文件、结构版本不符、完整性或外键失败时停止。演练快照和适配器数据库使用不同版本，适配器结构版本为 2。保留原始输入和中断现场，不自动创建空库顶替损坏数据。
+省略来源可创建空库。重新打开用 `SQLiteStore.open(path)`。缺文件、结构版本不符、完整性或外键失败时停止。新建库的结构版本为 3。可继续打开版本 2 的隔离库，首次暂停计划时在同一事务中升级。旧适配器会拒绝版本 3，避免忽略计划暂停而误发提醒。保留原始输入和中断现场，不自动创建空库顶替损坏数据。
+
+计划暂停使用 `plan_pauses` 表和成员记录中的 `_plan_pause_id`。空计划可以保留暂停。解除计划暂停时已过期的单次任务记录 `_plan_missed_at`。原单项暂停和意图暂停各自独立。计划操作与子任务变更一起提交，更新调度后清除待恢复标记。若调度失败，按原行号恢复计划及成员，保留顺序和版本。
 
 ## 一次写入和重启
 
@@ -40,7 +42,9 @@ await copy.close()
 
 停写后从当前库导出。保留 `reminders.json`、`autonomous_state.json`、`delivery_state.json`、`plans.json` 和最后生成的 `manifest.json`。检查五个常规文件、版本、SHA-256、结构与计划成员归属。校验用于识别损坏，不能认证外部来源。缺少清单、仍在等待调度同步或校验失败时禁止回退。
 
-隔离测试用 `sqlite_backup.read_backup` 读取完整导出，把前三份文档复制到全新的测试目录，启动同版本 JSON 插件。验证最后的改期与内容、未知字段、继续编辑、受限回看、沉默、回执和再次重启无重放。备份保持原样。计划关系只能随完整备份恢复到 SQLite。JSON 侧继续编辑后，重新关联旧计划需要核对变更，不能直接覆盖。配置、账号和宿主数据不在备份内。含自有回看的任务不可交给不识别该权限范围的旧插件。
+完整恢复用 `sqlite_backup.read_backup` 核对原始导出。暂停中的计划在 `plans.json` 中含 `paused: true`，成员标记与分组状态须一致。旧备份没有这一字段，按未暂停读取。
+
+**回退到同版本 JSON** 时使用 `sqlite_backup.read_json_fallback` 返回的三份文档，写入全新的隔离目录。计划暂停和已错过的标记转为手动暂停，便于逐项恢复，其他任务不受影响。原始备份不变。不要直接把带有计划暂停标记的原始提醒文档交给缺少计划入口的 JSON 实例。计划关系只随完整备份恢复到 SQLite。JSON 侧继续编辑后，重新关联旧计划需要核对变更，不能直接覆盖。配置、账号和宿主数据不在备份内。含自有回看的任务不可交给不识别该权限范围的旧插件。
 
 ## 独立复核
 
@@ -70,5 +74,5 @@ await copy.close()
 在配置好宿主依赖和 PYTHONPATH 的隔离插件副本中复现。
 
 ```powershell
-python -m pytest tests/test_sqlite_backup.py tests/test_sqlite_store.py tests/test_sqlite_integration.py tests/test_sqlite_capacity.py tests/test_sqlite_ownership.py tests/test_plan_preview.py tests/test_plan_service.py -q
+python -m pytest tests/test_sqlite_backup.py tests/test_sqlite_store.py tests/test_sqlite_integration.py tests/test_sqlite_capacity.py tests/test_sqlite_ownership.py tests/test_plan_preview.py tests/test_plan_service.py tests/test_plan_view.py tests/test_plan_scheduling.py -q
 ```
