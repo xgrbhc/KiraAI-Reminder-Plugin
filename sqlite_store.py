@@ -109,6 +109,20 @@ class SQLiteStore:
         with sql.transaction(self.path, write=True) as db:
             _version(db, version, allow_pending=self._recovering)
             root = None
+            positions = {}
+            if sync and sid is not None:
+                for name in old:
+                    before = (
+                        old[name].get("sessions", {}) if name == AUTONOMY else old[name]
+                    )
+                    after = (
+                        new[name].get("sessions", {}) if name == AUTONOMY else new[name]
+                    )
+                    if sid in before and sid not in after:
+                        positions[name] = db.execute(
+                            "SELECT position FROM sessions WHERE document=? AND sid=?",
+                            (name, sid),
+                        ).fetchone()[0]
             if sync and sid is not None and AUTONOMY in old:
                 root = db.execute(
                     "SELECT root FROM documents WHERE name=?", (AUTONOMY,)
@@ -124,16 +138,20 @@ class SQLiteStore:
                 "UPDATE store_state SET version=version+1,pending=?",
                 (int(pending or self._recovering),),
             )
-            return version + 1, pending, (removed, root)
+            return version + 1, pending, (removed, root, positions)
 
     def _finish(self, version, undo=None, keep_pending=False):
         with sql.transaction(self.path, write=True) as db:
             if sql.revision(db) != (version, 1):
                 raise Conflict("调度期间数据已变更，不能覆盖")
             if undo:
-                old, new, sid, (removed, root) = undo
+                old, new, sid, (removed, root, positions) = undo
                 for name in old:
                     sql.replace(db, name, new[name], old[name], sid)
+                db.executemany(
+                    "UPDATE sessions SET position=? WHERE document=? AND sid=?",
+                    ((position, name, sid) for name, position in positions.items()),
+                )
                 if root is not None:
                     db.execute(
                         "UPDATE documents SET root=? WHERE name=?", (root, AUTONOMY)

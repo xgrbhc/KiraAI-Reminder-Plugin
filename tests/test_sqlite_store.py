@@ -313,6 +313,67 @@ def test_unsafe_scheduler_ids_keep_recovery_pending(tmp_path, reminder_main, oth
     asyncio.run(run())
 
 
+def test_scoped_delete_rollback_retains_session_order(snapshot, tmp_path):
+    async def run():
+        db = await SQLiteStore.create(tmp_path / "copy.db", snapshot=snapshot)
+        await db.export(tmp_path / "before")
+
+        def reject(*_):
+            raise RuntimeError("rejected")
+
+        with pytest.raises(RuntimeError, match="rejected"):
+            async with db.reminders.for_session(SID).modify(after_save=reject) as doc:
+                del doc[SID]
+        await db.export(tmp_path / "after")
+        assert store.sqlite_backup.read_backup(
+            tmp_path / "before"
+        ) == store.sqlite_backup.read_backup(tmp_path / "after")
+        await db.close()
+
+    asyncio.run(run())
+
+
+def test_legacy_identity_and_receipt_migrate_once_with_original_backup(tmp_path):
+    async def run():
+        migration = load_plugin_module("migration")
+        db = await SQLiteStore.create(tmp_path / "copy.db")
+        old = dict(record(), identity_schema=2)
+        del old["owner_adapter_name"]
+        async with db.session(SID, edit=True) as state:
+            state.reminders.append(old)
+            state.deliveries.append({"job_id": "job", "reminder": dict(old)})
+        assert await migration.migrate_identity_stores(db.reminders, db.deliveries) == 2
+        assert await migration.migrate_identity_stores(db.reminders, db.deliveries) == 0
+        async with db.session(SID) as state:
+            assert state.reminders[0] == state.deliveries[0]["reminder"]
+            assert state.reminders[0]["owner_adapter_name"] == "Test"
+        (backup,) = tmp_path.glob("copy.db.pre-identity-*.backup")
+        docs, _ = store.sqlite_backup.read_backup(backup)
+        assert json.loads(docs[offline.REMINDERS])[SID] == [old]
+        assert json.loads(docs[store.sql.DELIVERIES])[SID][0]["reminder"] == old
+        await db.close()
+
+    asyncio.run(run())
+
+
+def test_external_writer_timeout_leaves_no_partial_state_and_allows_retry(tmp_path):
+    async def run():
+        db = await SQLiteStore.create(tmp_path / "copy.db")
+        with closing(sqlite3.connect(db.path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                async with db.session(SID, edit=True) as state:
+                    state.reminders.append(record())
+                    state.autonomy["enabled"] = True
+            writer.rollback()
+        assert await db.reminders.load() == await db.autonomy.load() == {}
+        await db.reminders.save({SID: [record()]})
+        assert await db.reminders.load() == {SID: [record()]}
+        await db.close()
+
+    asyncio.run(run())
+
+
 def test_failed_scheduler_rollback_blocks_more_writes(tmp_path):
     async def run():
         db = await SQLiteStore.create(tmp_path / "broken.db")
