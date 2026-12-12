@@ -2,7 +2,7 @@
 
 2026-12-12 · [需求 1A–12A](REQUIREMENTS.md#8-2026-12-12-已确认的产品方向) · [轻量计划场景](AUTONOMY_AND_PLANS.md#长期计划提案)
 
-2026-12-13 更新。前两项已完成本地实现和隔离验证，详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。未发布，未启用线上迁移。
+2026-12-13 更新。维护修复、离线原型和 [AI 自有回看](SELF_CHECK.md)已完成本地实现和隔离验证。SQLite 已演练单会话事务、调度失败补偿和中断后恢复，下一步开发隔离适配器。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。未发布，未启用线上迁移。
 
 ## 实施顺序
 

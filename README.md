@@ -121,6 +121,8 @@ KiraAI/
 - `action_policy`：独立的自动动作权限策略，可选 `admin_only`、`admin_and_trusted_bot` 或 `all`；默认不会因为开启群聊 `all` 而同步开放高风险 action。
   - 该策略决定谁有资格设置动作。当前调度器无法投递机器人编写的动作，自主管理的提醒也会移除动作。创建或编辑时，此类新动作会被拒绝并说明原因。可省略动作正常安排自主唤醒。已有动作不会被批量清除。
 - `autonomy_enabled` / `allowed_sessions`：自主意图循环总开关与会话白名单。
+  - 已开放会话内，AI 可以在普通对话中自行安排一次回看。例如听到群友要参加答辩后，决定过两天再关心进展。到时可在原会话用文字回应、保持沉默或再次预约。回看归 AI 所有，无须先建意图。用户个人提醒仍走原有权限和工具。
+  - `schedule_self_check(time, note)` 按请求提供。需要支持隔离的宿主、可核对的机器人账号、允许写入的自主模式及有效工具列表中的 `set_reminder`。只在本机 KiraAI v3.5.0 上完成隔离验证。兼容限制和降级注意事项见[自有回看说明](docs/SELF_CHECK.md)。
 - `advanced_config.autonomy_mode`：可选 `off`、`observe`、`plan_only`、`act_with_confirm`、`trusted_admin`；权限在工具执行层硬校验。
 - `advanced_config.autonomy_allowed_tools`：保存的自主工具选择。实际可用集合按模式计算；`trusted_admin` 自动补充 `exec`、`manage_background_exec`，其他模式收回这两项并限制在插件安全工具内。自动加入的工具不会追加显示到自定义列表，且仍须核心注册工具并允许执行。切换模式不会擦除自定义列表；若要撤销可信模式内置的执行能力，请切换模式。
 
