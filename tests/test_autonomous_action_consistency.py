@@ -4,10 +4,9 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
 from _events import batch, message
 from _loader import load_plugin_module
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 SID = "QQ:gm:group-1"
 WHEN = "2099-06-01 08:00"

@@ -119,6 +119,7 @@ KiraAI/
 - `legacy_acl_adapter`：旧裸 ID 权限的归属适配器，例如 `QQ`。仅配置一个适配器时首次加载会备份并固定归属；配置多个适配器（包括停用的）时须手动指定，或把旧列表改成带适配器的格式。空值不授予裸 ID 全局权限。
 - `group_create_policy`：群聊提醒创建策略，可选 `admin_only`、`mentioned_user` 或 `all`（all 表示群聊所有成员均可创建，是否合理交由 LLM 行为准则把控）。
 - `action_policy`：独立的自动动作权限策略，可选 `admin_only`、`admin_and_trusted_bot` 或 `all`；默认不会因为开启群聊 `all` 而同步开放高风险 action。
+  - 该策略决定谁有资格设置动作。当前调度器无法投递机器人编写的动作，自主管理的提醒也会移除动作。创建或编辑时，此类新动作会被拒绝并说明原因。可省略动作正常安排自主唤醒。已有动作不会被批量清除。
 - `autonomy_enabled` / `allowed_sessions`：自主意图循环总开关与会话白名单。
 - `advanced_config.autonomy_mode`：可选 `off`、`observe`、`plan_only`、`act_with_confirm`、`trusted_admin`；权限在工具执行层硬校验。
 - `advanced_config.autonomy_allowed_tools`：保存的自主工具选择。实际可用集合按模式计算；`trusted_admin` 自动补充 `exec`、`manage_background_exec`，其他模式收回这两项并限制在插件安全工具内。自动加入的工具不会追加显示到自定义列表，且仍须核心注册工具并允许执行。切换模式不会擦除自定义列表；若要撤销可信模式内置的执行能力，请切换模式。
@@ -244,6 +245,7 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 - 🛠 `mark_reminder_important` / `unmark_reminder_important`：感知到高价值日程自动加注⭐。
 - 🛠 `edit_reminder`：无缝重构现存提醒。
 - 🛠 `list_autonomous_intents` / `create_autonomous_intent`：读取或创建当前会话的自主意图。
+  - 同一意图有多个跟进时，列表显示最早的有效调度时间。旧版由兜底轮询处理的安排显示目标时间，实际检查可能稍晚。暂停、删除或失效的任务不计入下一次安排。
 - 🛠 `update_autonomous_intent` / `close_autonomous_intent`：维护、暂停或关闭自主意图。
 - 🛠 `schedule_intent_followup`：以 bot-owned reminder 安排下一次低频自主跟进。
 - 🛠 `list_delivery_issues` / `review_delivery_issue`：查看当前会话中有权限访问的失败／未确认投递，并以 `dismiss`（默认，可省略）忽略本次投递问题。包含动作或旧补建的记录也可按权限忽略；不删除或修改原待办，不改变重要标记、暂停状态和后续周期计划，不重新执行动作。原有群聊来源确认、权限与自主运行模式限制不变。
