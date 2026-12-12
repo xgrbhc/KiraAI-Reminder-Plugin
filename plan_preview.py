@@ -1,4 +1,4 @@
-"""Offline grouping prototype. Never register tools or schedule callbacks here."""
+"""Shared grouping queries for offline previews and isolated runtime transactions."""
 
 import json
 import sqlite3
@@ -69,9 +69,18 @@ class PlanPreview:
         self._authorize = authorize
 
     @contextmanager
-    def _transaction(self, actor, operation):
+    def _boundary(self, operation):
+        # The runtime adapter owns the outer transaction and version check.
+        if self._db.in_transaction:
+            yield
+            return
         with self._db:
             self._db.execute("BEGIN" if operation is ReminderOperation.VIEW else "BEGIN IMMEDIATE")
+            yield
+
+    @contextmanager
+    def _transaction(self, actor, operation):
+        with self._boundary(operation):
             sid = actor.session_id
             if not actor.adapter_scope or actor.adapter_scope != adapter_from_session_id(sid):
                 raise PermissionError
@@ -142,6 +151,9 @@ class PlanPreview:
             return plan_id
 
     def _claim(self, owner, plan_id, revision):
+        if (not isinstance(plan_id, str) or not plan_id.strip() or type(revision) is not int
+                or not 0 < revision < 2**63 - 1):
+            raise PlanConflict("计划编号或版本无效")
         changed = self._db.execute("""
             UPDATE plans SET revision=revision+1
             WHERE sid=? AND owner_type=? AND owner_id=? AND id=? AND revision=?

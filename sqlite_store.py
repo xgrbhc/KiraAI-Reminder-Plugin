@@ -307,6 +307,25 @@ class SQLiteStore:
         async with self._scope():
             await _drain(asyncio.to_thread(self._export, Path(target)))
 
+    def _plan_transaction(self, operation, edit):
+        with sql.transaction(self.path, write=edit) as db:
+            version = _version(db, self._version)
+            result = operation(db)
+            if edit:
+                db.execute("UPDATE store_state SET version=version+1")
+                version += 1
+        return version, result
+
+    async def run_plan(self, owner, operation, *, edit):
+        """Serialize group metadata changes with the scheduler owner's document edits."""
+        async with self._scope():
+            if self._scheduler_owner is not owner or owner is None or self._recovering:
+                raise Conflict("当前插件未接管计划存储")
+            self._version, result = await _drain(
+                asyncio.to_thread(self._plan_transaction, operation, edit)
+            )
+            return result
+
     async def backup_before(self, suffix):
         # A failed or partial backup must not be mistaken for a valid previous backup.
         target = self.path.with_name(f"{self.path.name}.{suffix}.backup")

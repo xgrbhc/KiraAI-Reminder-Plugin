@@ -15,8 +15,8 @@ DM = "QQ:dm:alice"
 LATER = "2099-06-08 10:30"
 
 
-@pytest.fixture
-def running(reminder_main, tmp_path, monkeypatch):
+@pytest.fixture(name="running")
+def sqlite_runtime(reminder_main, tmp_path, monkeypatch):
     store = load_plugin_module("sqlite_store").SQLiteStore
     path = tmp_path / "isolated.sqlite3"
 
