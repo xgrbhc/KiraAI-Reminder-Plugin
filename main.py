@@ -69,7 +69,7 @@ from .autonomy import (
     validate_autonomy_state,
 )
 from .storage import ReminderStorage, ReminderStorageError, recover_followup_commit
-from .migration import migrate_identity_stores, pin_legacy_acl_adapter, persist_advanced_config
+from .migration import link_legacy_followups, migrate_identity_stores, pin_legacy_acl_adapter, persist_advanced_config
 from .prompt_settings import resolve_prompt
 from .message_sources import MessageSources, requires_source_selection, CONFIRMATION_REQUIRED
 from .confirmation_routes import ConfirmationRoutes
@@ -152,6 +152,8 @@ class ReminderPlugin(BasePlugin):
         if hasattr(self, "_autonomy_storage"):
             await recover_followup_commit(self._autonomy_storage, self._storage)
         await self._migrate_identity_schema()
+        if hasattr(self, "_autonomy_storage"):
+            await link_legacy_followups(self._autonomy_storage, self._storage, self._delivery_storage)
 
         self._scheduler = AsyncIOScheduler()
         try:
@@ -220,8 +222,11 @@ class ReminderPlugin(BasePlugin):
             return
         if principal.trusted and principal.delivery_id:
             try:
-                current = await self._delivery.pending_snapshot_is_current(principal.session_id, principal.delivery_id)
-            except ReminderStorageError:
+                current = await self._delivery.pending_snapshot(principal.session_id, principal.delivery_id)
+                if current and principal.action_included and not self._can_publish_action(principal.session_id, current):
+                    current = None
+                    await self._delivery.mark(principal.session_id, principal.delivery_id, "failed", "action revoked before model request")
+            except (ReminderStorageError, OSError):
                 current = False
             if not current:
                 self._reject_internal_event(event, req)
@@ -244,11 +249,22 @@ class ReminderPlugin(BasePlugin):
             principal = self._get_principal(ctx.event)
             if not principal.trusted or principal.kind is PrincipalKind.SYSTEM:
                 ctx.set_result("❌ 内部事件无效或无工具权限")
-            elif principal.is_autonomy_event and (
+                return
+            if principal.is_autonomy_event and (
                 not await self._autonomy_request_allowed(principal)
                 or ctx.tool.name not in self._autonomy_tools(principal)
             ):
                 ctx.set_result("❌ 当前自主权限不允许此操作")
+                return
+            if principal.action_included:
+                # A successful response may already have removed the one-shot task.
+                try:
+                    entry = await self._delivery.find_entry(principal.session_id, principal.delivery_id)
+                except (ReminderStorageError, OSError):
+                    entry = None
+                if (not entry or entry.get("status") != "llm_received"
+                        or not self._can_publish_action(principal.session_id, entry.get("reminder") or {})):
+                    ctx.set_result("❌ 当前权限不允许此自动动作")
 
     @on.llm_request(priority=Priority.LOW)
     async def inject_delivery_issues(self, event: KiraMessageBatchEvent, req: LLMRequest, *_):
@@ -342,7 +358,7 @@ class ReminderPlugin(BasePlugin):
             await self._mark_provider_failure(sid, principal.delivery_id)
             return
         entry = await self._delivery.mark(sid, principal.delivery_id, "llm_received")
-        if entry and self._is_autonomous_reminder(entry.get("reminder") or {}):
+        if entry and entry.get("status") == "llm_received" and self._is_autonomous_reminder(entry.get("reminder") or {}):
             await self._mark_autonomous_followup_fired(sid, entry["reminder"])
 
     @staticmethod
@@ -986,6 +1002,7 @@ class ReminderPlugin(BasePlugin):
         capabilities: Optional[set[str]] = None,
         delivery_id: str = "",
         intent_id: str = "",
+        action_included: bool = False,
     ):
         """Publish a scheduled event independently from pending user messages."""
         cur_time = int(time.time())
@@ -1026,6 +1043,7 @@ class ReminderPlugin(BasePlugin):
             capabilities=capabilities or set(),
             delivery_id=delivery_id,
             intent_id=intent_id,
+            action_included=action_included,
         )
         event_label = {
             EventOrigin.REMINDER_FIRE: "定时任务",
@@ -1035,6 +1053,17 @@ class ReminderPlugin(BasePlugin):
         }.get(origin, "调度事件")
         notice_chain = MessageChain([Text(f"[{event_label}｜系统触发]\n"), *chain])
         elements = getattr(adapter, "supported_elements", None)
+        if elements is None and callable(getattr(adapter, "get_capability", None)):
+            # Older hosts expose only message_types. Keep imports optional there.
+            from core import adapter as adapter_api
+            capability = getattr(adapter_api, "IMCapability", None)
+            if capability is not None:
+                try:
+                    im = adapter.get_capability(capability)
+                except ValueError:
+                    elements = []
+                else:
+                    elements = list((await im.get_message_metadata()).supported_elements)
         if elements is None:
             elements = adapter.message_types
         event = KiraMessageEvent(

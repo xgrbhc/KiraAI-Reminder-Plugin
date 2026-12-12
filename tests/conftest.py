@@ -1,5 +1,6 @@
 """Shared fixtures for the reminder plugin contract tests."""
 
+import logging
 import os
 import tempfile
 import sys
@@ -19,6 +20,20 @@ if Path.cwd() == PLUGIN_DIR:
     _runtime = tempfile.TemporaryDirectory(prefix="reminder-tests-")
     Path(_runtime.name, "data").mkdir()
     os.chdir(_runtime.name)
+
+
+def pytest_unconfigure(config):
+    if "_runtime" not in globals():
+        return
+    # Release only log files opened inside this test runtime on Windows.
+    for logger in [logging.root, *logging.root.manager.loggerDict.copy().values()]:
+        if isinstance(logger, logging.Logger):
+            for handler in logger.handlers[:]:
+                if isinstance(handler, logging.FileHandler) and Path(handler.baseFilename).is_relative_to(_runtime.name):
+                    logger.removeHandler(handler)
+                    handler.close()
+    os.chdir(PLUGIN_DIR)
+    _runtime.cleanup()
 
 
 @pytest.fixture(scope="session")

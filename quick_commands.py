@@ -12,6 +12,7 @@ from core.chat.message_utils import MessageChain
 from core.plugin import logger
 
 from .permissions import ReminderOperation
+from .job_sync import inactive
 from .storage import ReminderStorageError
 from .web_management import web_revision
 
@@ -74,7 +75,7 @@ def _frequency(record):
 def _details(record):
     return "\n".join([
         "[ 任务详情 ]", f"job_id: {record['job_id']}", f"时间: {record.get('time', '未知')}",
-        f"频率: {_frequency(record)}", f"状态: {'已暂停' if record.get('paused') else '活动中'}",
+        f"频率: {_frequency(record)}", f"状态: {'已暂停' if inactive(record) else '活动中'}",
         f"分类: {record.get('category', '无分类')}", f"重要: {'是' if record.get('important') else '否'}",
         f"创建: {record.get('created_at', '未知')}", f"创建人: {record.get('creator_name', '未知')}",
         f"内容:\n{record.get('content', '')}",
@@ -84,9 +85,11 @@ def _details(record):
 class QuickCommands:
     def __init__(self):
         self._lists = OrderedDict()
+        self._sending = {}
 
     def reset(self):
         self._lists.clear()
+        self._sending.clear()
 
     async def handle(self, plugin, event):
         if (event.is_stopped or not event.message.chain or getattr(event.message, "is_notice", False)
@@ -105,19 +108,29 @@ class QuickCommands:
             reply, snapshot = "❌ 无法读取提醒数据，请联系管理员检查。", None
         event.discard(force=True)
         event.stop()
-        if snapshot is not None:
-            self._lists.pop(key, None)
         # Pick one backend before sending. Uncertain outcomes must never be retried.
         send = getattr(plugin.ctx, "send_message_chain", None)
         if not callable(send):
             send = plugin.ctx.message_processor.send_message_chain
-        result = await send(session=sid, chain=MessageChain([Text(reply)]))
-        if getattr(result, "ok", True) is False:
-            logger.warning(f"[Reminder] 快捷命令回复发送失败 sid={sid}")
-        elif snapshot:
-            self._lists[key] = (time.monotonic() + 300, snapshot)
-            if len(self._lists) > 256:
-                self._lists.popitem(last=False)
+        ticket = object()
+        if snapshot is not None:
+            self._lists.pop(key, None)
+            self._sending[key] = ticket
+        try:
+            result = await send(session=sid, chain=MessageChain([Text(reply)]))
+            if getattr(result, "ok", True) is False:
+                logger.warning(f"[Reminder] 快捷命令回复发送失败 sid={sid}")
+            elif snapshot is not None:
+                if self._sending.get(key) is not ticket:
+                    # Two different lists may now be visible in either order.
+                    self._lists.pop(key, None)
+                elif snapshot:
+                    self._lists[key] = (time.monotonic() + 300, snapshot)
+                    if len(self._lists) > 256:
+                        self._lists.popitem(last=False)
+        finally:
+            if self._sending.get(key) is ticket:
+                self._sending.pop(key)
 
     async def _execute(self, plugin, event, key, action, arg):
         if action == "help":
@@ -144,9 +157,10 @@ class QuickCommands:
             if not plugin._check_permission(event, target, ReminderOperation.VIEW):
                 return "❌ 权限拒绝：您无权查看该任务。", None
             return _details(target), None
-        handler = {"delete": plugin.delete_reminder, "pause": plugin.pause_reminder,
-                   "resume": plugin.resume_reminder}[action]
-        return await handler(event, job_id=target["job_id"]), None
+        reply = await plugin._confirmation_routes().route(
+            event, f"{action}_reminder", {"job_id": target["job_id"]}, expected_record=target,
+        )
+        return reply, None
 
     @staticmethod
     def _list(records, grouped):
@@ -167,7 +181,7 @@ class QuickCommands:
                 lines.append(f"\n{index}. {record.get('time', '未知')} · {_frequency(record)} {_short_id(record)}")
                 content = record.get("content", "")
                 category = f"[{record['category']}] " if record.get("category") else ""
-                status = (" ⭐" if record.get("important") else "") + (" (已暂停)" if record.get("paused") else "")
+                status = (" ⭐" if record.get("important") else "") + (" (已暂停)" if inactive(record) else "")
                 lines.append(f"   {category}{content[:40]}{'...' if len(content) > 40 else ''}{status}")
         return "\n".join(lines), snapshot
 

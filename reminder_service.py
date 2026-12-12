@@ -12,7 +12,7 @@ from typing import Any
 from core.plugin import logger
 
 from .identity import PrincipalContext, PrincipalKind
-from .job_sync import reminder_job_commit, schedule_key
+from .job_sync import inactive, reminder_job_commit, schedule_key
 from .permissions import ReminderOperation, can_manage_reminder
 from .scheduler import reminder_schedule_info
 from .storage import ReminderStorage
@@ -25,6 +25,14 @@ from .time_utils import (
 
 _CONFIRM_TTL = 300
 _MAX_PENDING_TOKENS = 100
+
+
+def _invalid_text(content, category, action, *, editing: bool = False) -> str:
+    if (not editing or content is not None) and (not isinstance(content, str) or not content.strip()):
+        return "任务内容不能为空"
+    if any(value is not None and not isinstance(value, str) for value in (category, action)):
+        return "分类和动作必须为文本"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -137,6 +145,8 @@ class ReminderService:
             allowed, reason = self._check_create_permission(event)
             if not allowed:
                 return reason
+            if problem := _invalid_text(content, category, action):
+                return f"❌ {problem}"
             allowed, reason = self._check_action_permission(event, action)
             if not allowed:
                 return reason
@@ -152,7 +162,8 @@ class ReminderService:
             except ValueError:
                 return "❌ 时间格式错误，请使用 YYYY-MM-DD HH:MM 格式"
             sid = self._get_sid(event)
-            batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f")
+            # Multiple creations can share a clock tick, including on Windows.
+            batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f") + "_" + uuid.uuid4().hex[:12]
             creator_info = self._get_creator_info(event)
             identity_fields = self._identity_fields_for_event(event)
             sess_type = "gm" if ":gm:" in sid else "dm"
@@ -237,17 +248,16 @@ class ReminderService:
             reminders = data.get(sid, [])
             is_admin_user = self._is_admin_user(event)
             filtered = [
-                r for r in reminders
+                (index, r) for index, r in enumerate(reminders, 1)
                 if self._check_permission(event, r, ReminderOperation.VIEW)
             ]
 
             if not filtered:
                 return "当前没有任何待办"
             lines = ["📋 可访问待办列表 (超管可透视)：\n"] if is_admin_user else ["📋 可访问待办列表：\n"]
-            for r in filtered:
-                i = reminders.index(r) + 1
+            for i, r in filtered:
                 imp = " ⭐重要" if r.get("important") else ""
-                paused = " ⏸️已暂停" if r.get("paused") else ""
+                paused = " ⏸️已暂停" if inactive(r) else ""
                 cat = f" [{r['category']}]" if r.get("category") else ""
                 action = f"\n   🤖动作:{r['action']}" if r.get("action") else ""
                 rep = {"none": "", "daily": " [每天]", "weekly": " [每周]",
@@ -430,6 +440,8 @@ class ReminderService:
                 if not self._check_permission(event, r, ReminderOperation.RESUME):
                     return MutationResult("forbidden", f"❌ 权限拒绝：您无权操作该任务 (创建人: {r.get('creator_name', '未知')})")
                 if not r.get("paused"):
+                    if r.get("intent_suspended"):
+                        return MutationResult("ok", "任务未手动暂停，仍受意图状态限制")
                     return MutationResult("ok", f"已经处于活动状态: {r['content']}")
 
                 if r.get("repeat", "none") == "none":
@@ -439,6 +451,8 @@ class ReminderService:
 
                 r["paused"] = False
                 r["schedule_revision"] = uuid.uuid4().hex
+                if r.get("intent_suspended"):
+                    return MutationResult("ok", "已解除手动暂停，仍受意图状态限制")
                 return MutationResult("ok", f"已恢复: {r['content']}")
         except Exception as e:
             return MutationResult("unavailable", f"出错: {e}")
@@ -481,16 +495,16 @@ class ReminderService:
 
                 if type(edit_batch) is not bool:
                     return MutationResult("validation", "修改范围无效")
+                if problem := _invalid_text(content, category, action, editing=True):
+                    return MutationResult("validation", problem)
                 if r.get("is_random"):
                     if any(value is not None for value in (time, repeat, interval_minutes)):
                         return MutationResult("validation", "随机任务仅支持修改内容、分类和动作，保留原随机时间")
                     changes = {key: value for key, value in
                                (("content", content), ("category", category), ("action", action))
                                if value is not None}
-                    if not changes or any(not isinstance(value, str) for value in changes.values()):
+                    if not changes:
                         return MutationResult("validation", "请提供有效的内容、分类或动作")
-                    if content is not None and not content.strip():
-                        return MutationResult("validation", "任务内容不能为空")
                     now = get_local_now()
                     if parse_time_string(r["time"]) <= now:
                         return MutationResult("validation", "随机任务已到期，仅支持修改尚未触发的任务")

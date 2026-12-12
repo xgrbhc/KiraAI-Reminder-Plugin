@@ -63,6 +63,7 @@ class PrincipalContext:
     delivery_id: str = ""
     intent_id: str = ""
     adapter_name: str = ""
+    action_included: bool = False
 
     @property
     def is_autonomy_event(self) -> bool:
@@ -202,6 +203,7 @@ class IdentityResolver:
         delegated_owner_id: str = "",
         delivery_id: str = "",
         intent_id: str = "",
+        action_included: bool = False,
     ) -> dict[str, dict[str, Any]]:
         return {
             ENVELOPE_NAMESPACE: {
@@ -211,6 +213,7 @@ class IdentityResolver:
                 "delegated_owner_id": str(delegated_owner_id or ""),
                 "delivery_id": str(delivery_id or ""),
                 "intent_id": str(intent_id or ""),
+                "action_included": action_included,
                 "capabilities": sorted({str(item) for item in capabilities if str(item)}),
                 "nonce": self._process_secret,
             }
@@ -229,6 +232,7 @@ class IdentityResolver:
             principal_id = str(payload.get("principal_id") or "").strip()
             if (
                 nonce
+                and nonce.isascii()
                 and hmac.compare_digest(nonce, self._process_secret)
                 and kind is not None
                 and origin is not None
@@ -250,6 +254,7 @@ class IdentityResolver:
                     delegated_owner_id=str(payload.get("delegated_owner_id") or ""),
                     delivery_id=str(payload.get("delivery_id") or ""),
                     intent_id=str(payload.get("intent_id") or ""),
+                    action_included=payload.get("action_included") is True,
                     adapter_name=event_adapter_name(event),
                 )
 

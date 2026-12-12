@@ -37,7 +37,8 @@ class ConfirmationRoutes:
                 "群聊需 @ 或回复当前机器人；5 分钟内有效。"
                 "收到确认后调用 confirm_reminder_request；不需要再次询问。")
 
-    async def route(self, event, operation, params, source_ref=None, *, needs_confirmation=False):
+    async def route(self, event, operation, params, source_ref=None, *, needs_confirmation=False,
+                    expected_record=None):
         plugin = self.plugin
         mixed = requires_source_selection(event)
         if mixed or source_ref:
@@ -47,7 +48,7 @@ class ConfirmationRoutes:
                 event, _ = plugin._source_resolver().select(event, source_ref)
             except ValueError as error:
                 return f"❌ {error}"
-        if not mixed and not needs_confirmation and operation not in {
+        if expected_record is None and not mixed and not needs_confirmation and operation not in {
             "delete_reminder", "unmark_reminder_important",
         }:
             return await self.execute(event, operation, params)
@@ -63,6 +64,8 @@ class ConfirmationRoutes:
             critical = False
             if operation in OPERATIONS:
                 targets = reminder_targets(await plugin._storage.load(), sid, params)
+                if expected_record is not None and targets["records"] != [expected_record]:
+                    return "❌ 目标提醒已变化，请重新发送 /r 核对后再操作。"
                 if any(not plugin._check_permission(event, record, OPERATIONS[operation])
                        for record in targets["records"]):
                     return "❌ 权限拒绝：当前用户无权操作目标提醒"

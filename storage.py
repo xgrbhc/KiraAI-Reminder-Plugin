@@ -42,9 +42,15 @@ def validate_records(data: dict, filename: str) -> None:
     for sid, records in data.items():
         if not isinstance(records, list):
             raise ReminderStorageError(f"{filename} 会话 {sid!r} 必须为列表")
+        seen = set()
         for index, record in enumerate(records):
             if not isinstance(record, dict):
                 raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项必须为对象")
+            if filename == "reminders.json" and record.get("job_id"):
+                job_id = str(record["job_id"])
+                if job_id in seen:
+                    raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项 job_id 重复")
+                seen.add(job_id)
             if (filename == "delivery_state.json" and "reminder" in record
                     and not isinstance(record["reminder"], dict)):
                 raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项提醒快照必须为对象")

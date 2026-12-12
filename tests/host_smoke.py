@@ -1,6 +1,7 @@
 """Load, reconfigure, reload and stop the real KiraAI manager in a temporary runtime."""
 
 import asyncio
+import logging
 import os
 import shutil
 import tempfile
@@ -43,17 +44,21 @@ async def exercise():
     from core.plugin import PluginContext, PluginManager, on
     from core.utils.path_utils import get_data_path
 
-    registered = {}
-    tools = SimpleNamespace(
-        register_tool=lambda name, func, **kw: registered.update({name: func}),
-        unregister_tool=lambda name: registered.pop(name, None),
-    )
     ctx = PluginContext(**{f.name: None for f in fields(PluginContext) if f.init})
     ctx.config = {}
     if hasattr(ctx, "tool_mgr"):
-        ctx.tool_mgr = tools
+        from core.agent.func_tool_manager import FuncToolManager
+        ctx.tool_mgr = FuncToolManager()
+
+        def registered_names():
+            return {tool.name for tool in ctx.tool_mgr.tool_set.tools}
     else:
-        ctx.llm_api = tools
+        registered = {}
+        ctx.llm_api = SimpleNamespace(
+            register_tool=lambda name, func, **kw: registered.update({name: func}),
+            unregister_tool=lambda name: registered.pop(name, None),
+        )
+        registered_names = registered.keys
     manager = ctx.plugin_mgr = PluginManager(ctx)
     app = FastAPI()
     manager.set_web_app(app)
@@ -68,7 +73,8 @@ async def exercise():
         assert plugin and plugin._scheduler.running
         assert plugin._storage.path == get_data_path() / "plugin_data" / pid / "reminders.json"
         comp = manager.get_plugin_components()[pid]
-        assert len(registered) == len(comp.tools) == 19
+        assert len(registered_names()) == len(comp.tools) == 19
+        assert set(registered_names()) == set(comp.tools)
         assert len(comp.hooks) == 7 + int(hasattr(on, "tool_call"))
         assert len(comp.pages) == 1 and len(comp.api_routes) == 6
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -90,7 +96,7 @@ async def exercise():
                 await deliver_one(plugin, sid)
                 await manager.terminate(pid)
         assert old_task.done() and not old_scheduler.running
-    assert not registered
+    assert not registered_names()
     print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
 
 
@@ -102,4 +108,5 @@ if __name__ == "__main__":
             Path("data").mkdir()
             asyncio.run(exercise())
         finally:
+            logging.shutdown()
             os.chdir(previous)

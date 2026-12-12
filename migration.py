@@ -4,8 +4,12 @@ from pathlib import Path
 import json
 import os
 import shutil
+from itertools import chain
 from typing import Any
 
+from core.plugin import logger
+
+from .autonomy import is_autonomous_reminder
 from .identity import IDENTITY_SCHEMA_VERSION, migrate_reminder_identity
 from .storage import ReminderStorage, ReminderStorageError, write_json_atomic
 
@@ -64,6 +68,42 @@ async def pin_legacy_acl_adapter(path: Path, config: dict[str, Any], adapter: st
     saved["legacy_acl_adapter"] = adapter
     backup_once(path, "pre-adapter-acl")
     await storage.save(saved)
+
+
+async def link_legacy_followups(
+    autonomy: ReminderStorage, reminders: ReminderStorage, deliveries: ReminderStorage,
+) -> None:
+    """Before jobs start, identify old managed pointers from durable evidence only."""
+    try:
+        state = await autonomy.load()
+    except ReminderStorageError as error:
+        logger.warning(f"[Reminder] Skipping follow-up migration: {error}")
+        return
+    pending = [
+        (sid, intent)
+        for sid, session in state.get("sessions", {}).items()
+        for intent in session.get("intents", [])
+        if intent.get("id") and intent.get("next_check_job_id") and not intent.get("managed_followup_id")
+    ]
+    if not pending:
+        return
+    records = await reminders.load()
+    receipts = await deliveries.load()
+    known = set()
+    for sid in {sid for sid, _ in pending}:
+        snapshots = (entry.get("reminder") for entry in receipts.get(sid, []))
+        for record in chain(records.get(sid, []), snapshots):
+            if record and is_autonomous_reminder(record):
+                known.add((sid, str(record.get("intent_id")), str(record.get("job_id"))))
+    updated = False
+    for sid, intent in pending:
+        job_id = intent["next_check_job_id"]
+        if (sid, str(intent["id"]), str(job_id)) in known:
+            intent["managed_followup_id"] = job_id
+            updated = True
+    if updated:
+        backup_once(autonomy.path, "pre-managed-followups")
+        await autonomy.save(state)
 
 
 async def migrate_identity_stores(

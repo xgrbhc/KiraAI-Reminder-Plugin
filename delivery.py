@@ -8,6 +8,7 @@ import uuid
 from typing import Any, Collection
 
 from .identity import PrincipalContext, PrincipalKind
+from .job_sync import inactive
 from .permissions import can_view_reminder
 from .storage import ReminderStorage
 
@@ -40,6 +41,32 @@ def _parse_stamp(value: Any) -> dt.datetime | None:
 def _local_stamp(value: Any) -> dt.datetime | None:
     parsed = _parse_stamp(value)
     return parsed.astimezone().replace(tzinfo=None) if parsed and parsed.tzinfo else parsed
+
+
+def _expired(entry: dict, now: dt.datetime) -> bool:
+    created = _local_stamp(entry.get("created_at"))
+    return created is None or now - created >= ACK_TIMEOUT
+
+
+def _untracked_overdue(records: list[dict], entries: list[dict], cutoff: dt.datetime):
+    """Index only this pass. Different snapshots of one job must remain distinct."""
+    snapshots: dict[str, list[dict]] = {}
+    for entry in entries:
+        key = entry.get("job_id")
+        if isinstance(key, str) and isinstance(entry.get("reminder"), dict):
+            snapshots.setdefault(key, []).append(entry["reminder"])
+    for reminder in records:
+        if reminder.get("repeat", "none") != "none" or inactive(reminder):
+            continue
+        job_id = str(reminder.get("job_id") or "")
+        if not job_id or reminder in snapshots.get(job_id, ()):
+            continue
+        try:
+            due = dt.datetime.strptime(reminder["time"], "%Y-%m-%d %H:%M")
+        except (KeyError, TypeError, ValueError):
+            continue
+        if due <= cutoff:
+            yield job_id, reminder
 
 
 def delivery_time_fields(entry: dict) -> dict:
@@ -155,6 +182,9 @@ class DeliveryTracker:
                     return None
                 if status == "llm_received" and entry.get("status") != "awaiting_llm":
                     return None
+                if status == "llm_received" and _expired(entry, _now()):
+                    status = "unconfirmed"
+                    error = "response after acknowledgement timeout"
                 entry["status"] = status
                 entry["updated_at"] = _stamp()
                 if error:
@@ -209,14 +239,21 @@ class DeliveryTracker:
                     if r.get("job_id") != job_id or r != reminder
                 ]
 
-    async def pending_snapshot_is_current(self, sid: str, delivery_id: str) -> bool:
-        """Reject a notice still in the event queue after cancellation or replacement."""
+    async def find_entry(self, sid: str, delivery_id: str) -> dict | None:
         ledger = await self.ledger.load()
-        entry = next((item for item in ledger.get(sid, []) if item.get("delivery_id") == delivery_id), None)
+        return next((item for item in ledger.get(sid, []) if item.get("delivery_id") == delivery_id), None)
+
+    async def pending_snapshot(self, sid: str, delivery_id: str) -> dict | None:
+        """Reject delayed, cancelled or superseded notices before model dispatch."""
+        entry = await self.find_entry(sid, delivery_id)
         if not entry or entry.get("status") != "awaiting_llm":
-            return False
+            return None
+        if _expired(entry, _now()):
+            await self.mark(sid, delivery_id, "unconfirmed", "queue timeout")
+            return None
         current = (await self.reminders.load()).get(sid, [])
-        return entry.get("reminder") in current
+        snapshot = entry.get("reminder")
+        return snapshot if snapshot in current else None
 
     async def reconcile(self, *, startup: bool = False, session_id: str | None = None) -> None:
         """Keep old overdue reminders visible; never replay ambiguous events."""
@@ -238,29 +275,12 @@ class DeliveryTracker:
                     needs_update = True
                 if status in ISSUE_STATES and entry.get("job_id") not in current_by_job:
                     needs_update = True
-                if status == "awaiting_llm":
-                    created = _local_stamp(entry.get("created_at"))
-                    if created is None or now - created >= ACK_TIMEOUT:
-                        needs_update = True
-        for sid, records in reminders.items():
-            for reminder in records:
-                if reminder.get("repeat", "none") != "none" or reminder.get("paused"):
-                    continue
-                job_id = str(reminder.get("job_id") or "")
-                known = any(
-                    entry.get("job_id") == job_id and entry.get("reminder") == reminder
-                    for entry in ledger_snapshot.get(sid, [])
-                )
-                if not job_id or known:
-                    continue
-                try:
-                    due = dt.datetime.strptime(reminder["time"], "%Y-%m-%d %H:%M")
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if due <= overdue_cutoff:
+                if status == "awaiting_llm" and _expired(entry, now):
                     needs_update = True
-                    break
-        if not needs_update:
+        if not needs_update and not any(
+            any(_untracked_overdue(records, ledger_snapshot.get(sid, []), overdue_cutoff))
+            for sid, records in reminders.items()
+        ):
             return
         confirmed: list[tuple[str, dict]] = []
         async with self.ledger.modify() as state:
@@ -277,43 +297,28 @@ class DeliveryTracker:
                         entry["status"] = "resolved"
                         entry["resolution"] = "reminder_deleted"
                         entry["updated_at"] = _stamp(now)
-                    if entry.get("status") == "awaiting_llm":
-                        created = _local_stamp(entry.get("created_at"))
-                        if created is None or now - created >= ACK_TIMEOUT:
-                            entry["status"] = "unconfirmed"
-                            entry["updated_at"] = _stamp(now)
+                    if entry.get("status") == "awaiting_llm" and _expired(entry, now):
+                        entry["status"] = "unconfirmed"
+                        entry["updated_at"] = _stamp(now)
                 self._merge_repeat_issues(entries)
             for sid, records in reminders.items():
                 entries = state.setdefault(sid, [])
-                for reminder in records:
-                    if reminder.get("repeat", "none") != "none" or reminder.get("paused"):
-                        continue
-                    job_id = str(reminder.get("job_id") or "")
-                    known = any(
-                        entry.get("job_id") == job_id and entry.get("reminder") == reminder
-                        for entry in entries
-                    )
-                    if not job_id or known:
-                        continue
-                    try:
-                        due = dt.datetime.strptime(reminder["time"], "%Y-%m-%d %H:%M")
-                    except (KeyError, TypeError, ValueError):
-                        continue
-                    if due <= overdue_cutoff:
-                        entries.append({
-                            "delivery_id": uuid.uuid4().hex,
-                            "job_id": job_id,
-                            "status": "legacy_unconfirmed",
-                            "created_at": _stamp(now),
-                            "updated_at": _stamp(now),
-                            "attempt_count": 0,
-                            "missed_count": 0,
-                            "reminder": dict(reminder),
-                        })
+                for job_id, reminder in _untracked_overdue(records, entries, overdue_cutoff):
+                    entries.append({
+                        "delivery_id": uuid.uuid4().hex,
+                        "job_id": job_id,
+                        "status": "legacy_unconfirmed",
+                        "created_at": _stamp(now),
+                        "updated_at": _stamp(now),
+                        "attempt_count": 0,
+                        "missed_count": 0,
+                        "reminder": dict(reminder),
+                    })
         for sid, entry in confirmed:
             await self._cleanup_confirmed(sid, entry)
-        for sid in ledger_snapshot:
-            await self._prune_closed(sid)
+        for sid, entries in ledger_snapshot.items():
+            if len(entries) > 100:
+                await self._prune_closed(sid)
 
     @staticmethod
     def may_review(

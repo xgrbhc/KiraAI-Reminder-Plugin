@@ -290,6 +290,7 @@ class ReminderScheduler:
                         capabilities=capabilities,
                         delivery_id=delivery_id,
                         intent_id=str(reminder.get("intent_id") or ""),
+                        action_included=bool(action),
                     )
                     sent = True
                     break
