@@ -8,7 +8,7 @@
 
 ![Version](https://img.shields.io/badge/version-v2.5.0-blue.svg)
 
-版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [可靠性复查](docs/REVIEW_2026-12-12.md) 开始。
+版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [v3.5.0 独立复核与下一版计划](docs/REVIEW_2026-12-12_V350.md) 开始。
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
@@ -44,6 +44,9 @@
 
 ### 本次维护改动（未发布）
 
+- 升级前请备份整个插件数据目录。首次启动时，若能用同会话、同意图、同任务的提醒或回执证明旧跟进已登记，插件先备份为 `autonomous_state.pre-managed-followups.backup.json`，再补齐关联标记。删除或已处理的跟进不会因此再次发送。没有匹配证据的旧指针保留原有兜底行为。
+- 新任务和随机批次的编号增加随机后缀。旧编号不变，请按完整字符串保存。若同会话内有重复的非空任务编号，插件会拒绝加载并保留文件。请停止插件并备份，核对重复任务的所有者、回执和关联意图，勿直接删除其中一条。
+- 五分钟等待期从创建投递记录起算。通知出队或回执到达时若已超时，保留单次提醒并记录未确认。触发前撤销动作权限仍会发送纯提醒。含动作的通知若在排队中失去授权，整条拦截并保留记录。支持工具钩子的宿主还会在执行工具前复核，已开始的工具无法撤回。
 - 插件继续按服务器进程本地时间解析和调度。请核对服务器时区与 KiraAI 的 `locale.TZ`，尤其是在容器中运行时。停机期间已过期的单次任务保留供核对，修改内容不会补发。需要再提醒时请显式改到未来时间。
 - 只改内容、分类、动作或星标会保留当前调度。改期、改变重复规则、暂停或恢复时更新调度版本。旧回调、发布重试和排队中的通知会重新核对记录。已发给模型或平台的消息无法撤回。
 - 关闭自主、移出白名单、停用会话或切到 `observe` 会阻止已有自主跟进。暂停意图会保留跟进记录，重新激活只恢复仍未过期且未单独暂停的任务。`close_intent(cancel_followup=False)` 保留记录，关闭期间不会触发。KiraAI 支持 `on.tool_call` 时，插件还会在工具执行前复核自主权限。
@@ -251,7 +254,7 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 
 ## 🤝 参与贡献
 
-在插件目录执行回归测试。Python 环境需安装 KiraAI 和插件的依赖，以及 pytest。完整套件面向 KiraAI v3.4.2，支持与 `KiraAI/` 并列检出或安装在宿主的 `data/plugins/` 下。若使用其他宿主路径，设置 `PYTHONPATH` 指向项目根目录。
+在插件目录执行回归测试。Python 环境需安装 KiraAI 和插件的依赖，以及 pytest。当前完整套件在 KiraAI v3.5.0 验证，支持与 `KiraAI/` 并列检出或安装在宿主的 `data/plugins/` 下。若使用其他宿主路径，设置 `PYTHONPATH` 指向项目根目录。
 
 ```bash
 python -m pytest tests/ -q

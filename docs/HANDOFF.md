@@ -1,5 +1,19 @@
 # 本地 Codex 接手指南
 
+## 当前进度（2026-12-12 第二轮）
+
+代码与测试提交为 `2529af2`。可用 `git diff --stat 232ce1a..2529af2` 定位本轮修复。交接文档独立提交，避免将历史审查结论与当前结果混淆。
+
+本轮从 `232ce1a` 开始，开发分支为 `codex/review-232ce1a`。请先阅读 [独立复核与实施计划](REVIEW_2026-12-12_V350.md)、[需求](REQUIREMENTS.md) 和 [更新记录](../CHANGELOG.md)。下方为上一轮历史记录，所列版本和测试数仅代表当时结果。
+
+当前验证宿主为官方 KiraAI v3.5.0（`5971f5c`），在该版的隔离数据目录运行。无需同时启动其他宿主。保留 manifest 的兼容下限，本轮没有在下限重新执行。没有发布、推送或连接真实账号。宿主新版本使用 `mcp>=1.29.1,<2.0.0`。从旧环境升级时按该版依赖文件核对并运行 `python -m pip check`。
+
+沿用下方测试命令，换用 v3.5.0 源码路径，并在隔离插件根目录设置 `PYTHONPATH`。本机嵌套布局在 PowerShell 中用 `$env:PYTHONPATH = (Resolve-Path ../../..).Path`。可单跑 `python -m pytest tests/test_independent_review.py -q` 和 `python tests/benchmark_reconcile.py`。宿主独立测试副本需先建立空的 `data/` 供日志使用。
+
+下一步优先核对测试会话的真实送达、时区和实际数据量。新功能及数据迁移需先确认范围。不要修改已有用户自定义提示词、工具说明或宿主缓存。出现重复编号、恢复冲突时先停止插件并备份全部状态和恢复记录。
+
+## 第一轮交接存档
+
 本轮基于插件 v2.5.0 的 `1725b40` 提交。修改已列在 [未发布变更](../CHANGELOG.md)，未升版本或发布。宿主仅作参考，复查基线为 [KiraAI v3.4.2](https://github.com/xxynet/KiraAI/tree/06545ae5db496d808d5c67d1201e5cace6329455)，兼容下限为 v2.24.2。
 
 ## 开始审查
