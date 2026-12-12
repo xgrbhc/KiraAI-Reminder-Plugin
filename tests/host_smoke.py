@@ -121,6 +121,8 @@ async def exercise_local_tool(plugin, sid):
         await handler.exec_handler(event, request, tags)
     tool = request.tool_set.get("schedule_self_check")
     assert tool and not event.is_stopped
+    for name in ("list_reminder_plans", "manage_reminder_plan"):
+        assert name not in request.tool_set and name not in plugin.ctx.tool_mgr.tool_set
     assert "schedule_self_check" not in plugin.ctx.tool_mgr.tool_set
     assert "已安排" in await tool.execute(event, time="2099-01-01 08:00", note="offline")
     (item,) = (await plugin._storage.load())[sid]

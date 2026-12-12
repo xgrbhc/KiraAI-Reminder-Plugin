@@ -29,8 +29,17 @@ class ConfirmationRoutes:
         reply = "确认删除" if item.delete_confirmation else "确认"
         visibility = ("确认后将在本群查询，内容可能展示给群成员。"
                       if item.context.is_group_message()
-                      and item.operation in {"list_reminders", "list_delivery_issues"} else "")
+                      and item.operation in {"list_reminders", "list_delivery_issues", "list_reminder_plans"} else "")
+        if item.operation == "manage_reminder_plan":
+            action = item.params["action"]
+            visibility = f"操作 {action}。"
+            if action in {"create", "change"}:
+                visibility += f"加入 {len(item.params.get('add', []))} 项，移出 {len(item.params.get('remove', []))} 项。"
+            if action == "dissolve" or item.params.get("remove"):
+                visibility += "移出或解散不删除提醒，解除计划暂停可能恢复调度。"
         target = str(item.params.get("job_id") or item.params.get("delivery_id") or "")[:160]
+        if item.operation == "manage_reminder_plan":
+            target = str(item.params.get("plan_id", ""))[:64]
         return (f"⏳ 待确认请求 {item.request_id}：{item.operation}。"
                 f"{'目标编号：' + target + '。' if target else ''}{visibility}"
                 f"请自然询问对应用户，回复“{reply}”；同类请求有多项时附编号。"
@@ -62,7 +71,14 @@ class ConfirmationRoutes:
             targets = None
             important_delete = False
             critical = False
-            if operation in OPERATIONS:
+            if operation == "manage_reminder_plan":
+                from .plan_service import PlanService
+                from .plan_tools import safe_call
+
+                targets = await safe_call(PlanService(plugin).confirmation_targets(event, params))
+                if isinstance(targets, str):
+                    return targets
+            elif operation in OPERATIONS:
                 targets = reminder_targets(await plugin._storage.load(), sid, params)
                 if expected_record is not None and targets["records"] != [expected_record]:
                     return "❌ 目标提醒已变化，请重新发送 /r 核对后再操作。"
@@ -124,6 +140,10 @@ class ConfirmationRoutes:
 
     async def execute(self, event, operation, params, targets=None, *, approved=False):
         plugin = self.plugin
+        if operation in {"list_reminder_plans", "manage_reminder_plan"}:
+            from .plan_tools import execute, safe_call
+
+            return await safe_call(execute(plugin, event, operation, params, targets))
         if operation == "review_delivery_issue":
             sid = plugin._get_sid(event)
             message, entry = await plugin._delivery.resolve(

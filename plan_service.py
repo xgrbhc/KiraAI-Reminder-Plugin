@@ -1,5 +1,7 @@
 """Event-bound grouping for the isolated KiraAI SQLite adapter."""
 
+import hashlib
+import json
 from contextlib import contextmanager
 
 from . import sqlite_documents as sql
@@ -14,8 +16,11 @@ from .state_validation import ReminderStorageError
 class PlanService:
     """Apply event-bound operations without granting additional tool privileges."""
 
-    def __init__(self, plugin):
+    def __init__(self, plugin, *, guard=None, expected=None, schedule_tools=None):
         self.plugin = plugin
+        self.guard = guard
+        self.expected = expected
+        self.schedule_tools = schedule_tools
         self.backend = getattr(plugin._storage, "backend", None)
         if self.backend is None:
             raise ReminderStorageError("计划管理仅在隔离 SQLite 实例中可用")
@@ -23,6 +28,8 @@ class PlanService:
     def _allowed(self, db, event, actor, operation):
         # Synchronous checks only. No host I/O while a transaction is open.
         plugin = self.plugin
+        if self.guard is not None and not self.guard():
+            return False
         if actor != plugin._get_principal(event) or CAPABILITY in actor.capabilities:
             return False
         if actor.kind is PrincipalKind.USER:
@@ -60,9 +67,21 @@ class PlanService:
                     and self._allowed(db, event, actor, action)
                 )
 
-            yield query(PlanPreview(db, allowed), actor)
+            plans = PlanPreview(db, allowed)
+            if self.expected is not None and (
+                not allowed(actor, operation)
+                or self.expected != _targets(plans, actor, **self.expected["selection"])
+            ):
+                raise PlanConflict("确认期间任务已变化")
+            yield query(plans, actor)
             if not allowed(actor, operation):
                 raise PermissionError("计划权限已变更")
+            if (
+                change is not None
+                and self.schedule_tools is not None
+                and not change.required_tools.issubset(self.schedule_tools)
+            ):
+                raise PermissionError("本轮工具范围不允许变更子任务的暂停状态")
             if (
                 change is not None
                 and actor.kind is PrincipalKind.BOT
@@ -82,6 +101,24 @@ class PlanService:
             if edit
             else None,
         )
+
+    async def confirmation_targets(self, event, params):
+        def select(plans, actor):
+            if (
+                actor.kind is not PrincipalKind.USER
+                or not self.plugin._check_create_permission(event)[0]
+            ):
+                raise PermissionError
+            return _targets(
+                plans,
+                actor,
+                params.get("plan_id"),
+                params.get("revision"),
+                params.get("add", []),
+                params.get("remove", []),
+            )
+
+        return await self._run(event, ReminderOperation.VIEW, select)
 
     async def view(self, event, plan_id):
         from .plan_view import build_view
@@ -152,6 +189,51 @@ class PlanService:
             ReminderOperation.EDIT,
             lambda plans, actor: plans.dissolve(actor, plan_id, revision),
         )
+
+
+def _targets(plans, actor, plan_id, revision, add, remove):
+    """Bind a mixed-batch approval to the affected records, including single-task edits."""
+    db = plans._db
+    sid = actor.session_id
+    keys = set(add)
+    if plan_id:
+        row = db.execute(
+            "SELECT revision FROM plans WHERE sid=? AND id=? AND owner_type=? AND owner_id=?",
+            (sid, plan_id, actor.kind.value, actor.principal_id),
+        ).fetchone()
+        if row != (revision,):
+            raise PlanConflict("计划不可用或已更新")
+        members = {
+            r[0]
+            for r in db.execute(
+                "SELECT job_id FROM members WHERE sid=? AND plan_id=?", (sid, plan_id)
+            )
+        }
+        if not members.issuperset(remove):
+            raise PlanConflict("子任务已移出")
+        keys.update(members)
+    payloads = []
+    for key in sorted(keys):
+        row = db.execute(
+            "SELECT e.payload,m.plan_id FROM entries e LEFT JOIN members m "
+            "ON e.sid=m.sid AND e.job_id=m.job_id WHERE e.document=? AND e.sid=? AND e.job_id=?",
+            (REMINDERS, sid, key),
+        ).fetchone()
+        if not row:
+            raise PlanConflict("任务不可用")
+        plans._check_member(actor, key, row[0], ReminderOperation.EDIT)
+        if key in add and row[1] is not None:
+            raise PlanConflict("任务已有归属")
+        payloads.append(row)
+    return {
+        "selection": {
+            "plan_id": plan_id,
+            "revision": revision,
+            "add": add,
+            "remove": remove,
+        },
+        "digest": hashlib.sha256(json.dumps(payloads).encode()).hexdigest(),
+    }
 
 
 def _job_ids(ids):

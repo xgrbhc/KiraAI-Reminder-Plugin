@@ -284,6 +284,14 @@ class ReminderPlugin(BasePlugin):
             if self._marked_internal(event) or id(event) in self._checks().turns:
                 event.stop()
             logger.error(f"[Reminder] Self check configuration failed: {error}")
+            return
+        if getattr(getattr(self, "_storage", None), "backend", None) is not None:
+            try:
+                from .plan_tools import configure
+
+                await configure(self, event, req)
+            except Exception as error:
+                logger.error("[Reminder] Plan tools unavailable: %s", type(error).__name__)
 
     async def schedule_self_check(self, event, time=None, note=None, **kwargs):
         if kwargs:
@@ -312,12 +320,16 @@ class ReminderPlugin(BasePlugin):
                         and ctx.tool.event is ctx.event and await self._checks().can_renew(ctx.event)):
                     ctx.set_result("❌ 本次自主回看没有该工具权限。")
                 return
-            if principal.is_autonomy_event and (
-                not await self._autonomy_request_allowed(principal)
-                or ctx.tool.name not in self._autonomy_tools(principal)
-            ):
-                ctx.set_result("❌ 当前自主权限不允许此操作")
-                return
+            if principal.is_autonomy_event:
+                allowed = ctx.tool.name in self._autonomy_tools(principal)
+                if getattr(getattr(self, "_storage", None), "backend", None) is not None:
+                    from .plan_tools import PlanTool
+
+                    if isinstance(ctx.tool, PlanTool):
+                        allowed = ctx.tool.permits(self, ctx.event)
+                if not allowed or not await self._autonomy_request_allowed(principal):
+                    ctx.set_result("❌ 当前自主权限不允许此操作")
+                    return
             if principal.action_included:
                 # A successful response may already have removed the one-shot task.
                 try:
@@ -537,6 +549,9 @@ class ReminderPlugin(BasePlugin):
         if CAPABILITY in principal.capabilities:
             return set()
         allowed = self.config.effective_autonomy_tools()
+        if getattr(getattr(self, "_storage", None), "backend", None) is not None:
+            # Plan permissions apply only to request-bound instances, even in trusted mode.
+            allowed.difference_update({"list_reminder_plans", "manage_reminder_plan"})
         if (
             principal.session_id in getattr(self.config, "allowed_sessions", [])
             and ":dm:" in principal.session_id
