@@ -24,6 +24,14 @@
 
 本轮基于插件 v2.5.0 的 `1725b40` 提交。修改已列在 [未发布变更](../CHANGELOG.md)，未升版本或发布。宿主仅作参考，复查基线为 [KiraAI v3.4.2](https://github.com/xxynet/KiraAI/tree/06545ae5db496d808d5c67d1201e5cace6329455)，兼容下限为 v2.24.2。
 
+## 优先阅读的开发资料
+
+1. [KiraAI 插件开发 Agent 指南](kiraai-agent-guide-2026-12-10.md) 介绍插件生命周期、事件、工具和模型调用流程。
+2. [KiraAI v3.4.2 插件能力清单](kiraai-plugin-capabilities-v3.4.2.md) 按开发场景查找公开接口、可用钩子和对应源码。
+3. [12 月 10 日全量审查](AUDIT_REPORT_2026-12-10.md) 记录插件修复前的问题。请对照 [12 月 12 日复查](REVIEW_2026-12-12.md) 和 [修复提交 232ce1a](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/commit/232ce1aff57e0cf37f3b434c13a573a075930344) 查看处理结果。
+
+上述文档中的源码行号指向当时核对的版本。继续开发时，先核对本地宿主版本和插件当前实现。
+
 ## 开始审查
 
 先读 [产品需求和边界](REQUIREMENTS.md) 与 [复查报告](REVIEW_2026-12-12.md)。在插件根目录执行以下命令，检查本地修改和本轮差异。如果 `main` 之后已有新提交，用本轮提交号替换 `HEAD` 可限定审查范围。
