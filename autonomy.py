@@ -28,10 +28,14 @@ from .config import (
     AUTONOMOUS_SOURCE,
 )
 from .identity import (
-    IDENTITY_SCHEMA_VERSION, EventOrigin, PrincipalContext, PrincipalKind,
-    adapter_from_session_id, build_bot_principal_id,
+    IDENTITY_SCHEMA_VERSION,
+    EventOrigin,
+    PrincipalContext,
+    PrincipalKind,
+    adapter_from_session_id,
+    build_bot_principal_id,
 )
-from .job_sync import reminder_job_commit
+from .job_sync import inactive, reminder_job_commit, schedule_key
 from .storage import ReminderStorage, ReminderStorageError, modify_followups
 from .time_utils import get_local_now, parse_time_string
 
@@ -564,14 +568,77 @@ class AutonomyCoordinator:
             get_scheduler=self._get_scheduler,
         )
 
+    def _next_followups(self, sid: str, intents: list[dict], records: list[dict]) -> dict[str, str]:
+        """Project live jobs without replacing the pointer used for fallback deduplication."""
+        scheduler = self._get_scheduler()
+        if not getattr(scheduler, "running", False):
+            return {}
+        active = {
+            str(intent["id"]): intent for intent in intents
+            if intent.get("id") and intent.get("status", "active") in ("active", "waiting_confirmation")
+        }
+        now = get_local_now()
+        now_ts = now.timestamp()
+        earliest: dict[str, float] = {}
+        known_jobs = set()
+
+        def consider(intent_id: str, when: datetime.datetime) -> None:
+            timestamp = when.timestamp()
+            if now_ts < timestamp < earliest.get(intent_id, float("inf")):
+                earliest[intent_id] = timestamp
+
+        try:
+            for record in records:
+                job_id = str(record.get("job_id") or "")
+                if not job_id or not is_autonomous_reminder(record):
+                    continue
+                known_jobs.add(job_id)
+                intent_id = str(record.get("intent_id") or "")
+                if intent_id not in active or inactive(record):
+                    continue
+                job = scheduler.get_job(job_id)
+                when = getattr(job, "next_run_time", None)
+                if not isinstance(when, datetime.datetime) or job.pending:
+                    continue
+                # The callback rejects a different session or superseded schedule.
+                if (
+                    len(job.args) == 2
+                    and job.args[0] == sid
+                    and isinstance(job.args[1], dict)
+                    and schedule_key(job.args[1]) == schedule_key(record)
+                ):
+                    consider(intent_id, when)
+
+            # Only unlinked legacy pointers can be handled by the periodic checker.
+            if self.config.followup_due_enabled:
+                checker = scheduler.get_job(AUTONOMOUS_FOLLOWUP_JOB_ID)
+                if getattr(checker, "next_run_time", None) is not None and not checker.pending:
+                    for intent_id, intent in active.items():
+                        job_id = str(intent.get("next_check_job_id") or "")
+                        if job_id and (job_id in known_jobs or intent.get("managed_followup_id") == job_id):
+                            continue
+                        due = parse_optional_time(str(intent.get("next_check_at", "")))
+                        if due and due > now:
+                            consider(intent_id, due)
+        except Exception as error:
+            raise RuntimeError("读取自主跟进调度失败") from error
+        return {
+            intent_id: datetime.datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
+            for intent_id, when in earliest.items()
+        }
+
     async def list_intents(self, sid: str, include_closed: bool = False) -> str:
-        state = await self.load_state()
-        session_state = ensure_autonomy_session(state, sid)
-        intents = session_state.get("intents", [])
-        if not include_closed:
-            intents = [i for i in intents if i.get("status") != "closed"]
-        if not intents:
-            return "当前会话没有自主意图"
+        # Match the lock order of modify_followups for a consistent read.
+        async with self._autonomy_storage.read() as state:
+            intents = ensure_autonomy_session(state, sid)["intents"]
+            if not include_closed:
+                intents = [i for i in intents if i.get("status") != "closed"]
+            if not intents:
+                return "当前会话没有自主意图"
+            next_checks = {}
+            if self.permits(state, sid, followup=True):
+                async with self._storage.read() as records:
+                    next_checks = self._next_followups(sid, intents, records.get(sid, []))
         lines = ["[自主意图列表]"]
         for i, intent in enumerate(intents, start=1):
             lines.append(
@@ -580,7 +647,7 @@ class AutonomyCoordinator:
                     f"   id: {intent.get('id', '')}",
                     f"   status: {intent.get('status', 'active')}",
                     f"   priority: {intent.get('priority', 0.5)}",
-                    f"   next_check_at: {intent.get('next_check_at', '') or '未安排'}",
+                    f"   next_check_at: {next_checks.get(str(intent.get('id')), '未安排')}",
                     f"   notes: {intent.get('notes', '') or '无'}",
                 ])
             )
