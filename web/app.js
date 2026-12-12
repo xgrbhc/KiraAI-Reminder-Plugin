@@ -87,9 +87,9 @@ createApp({
         // Counts reflect the filtered view.
         const pendingJobIds = computed(() => new Set(deliveryIssues.value.map(issue => issue.job_id)))
         const activeCount = computed(() => deliveryStatusKnown.value
-            ? filteredReminders.value.filter(r => !r.paused && !r.intent_suspended && !r.autonomy_blocked && !r.is_overdue_once
+            ? filteredReminders.value.filter(r => !r.paused && !r._plan_pause_id && !r._plan_missed_at && !r.intent_suspended && !r.autonomy_blocked && !r.is_overdue_once
                 && !['missing', 'unavailable'].includes(r.schedule_status)).length : null)
-        const pausedCount = computed(() => filteredReminders.value.filter(r => r.paused).length)
+        const pausedCount = computed(() => filteredReminders.value.filter(r => r.paused || r._plan_pause_id).length)
         const importantCount = computed(() => filteredReminders.value.filter(r => r.important).length)
 
         // Derived computing
@@ -107,6 +107,7 @@ createApp({
                 (issue.reminder?.owner_id || issue.reminder?.creator_id) === selectedUserId.value))
 
         watch(sessionId, () => {
+            planUI.reset()
             requestSequence += 1
             loadedSessionId.value = ''
             displayedSessionId.value = ''
@@ -241,8 +242,10 @@ createApp({
                 displayedSessionId.value = sid
                 loadedSessionId.value = sid
                 if (!nextDelivery.known) showToast(t('deliveryUnavailable'), nextDelivery.error, 'error')
+                await planUI.sync(data.plans_enabled === true)
             } catch (e) {
                 if (!isCurrent()) return
+                planUI.reset()
                 reminders.value = [] // Clear stale data after a connection failure.
                 deliveryIssues.value = []
                 displayedSessionId.value = ''
@@ -536,6 +539,11 @@ createApp({
             }
         }
 
+        const planUI = window.createReminderPlans?.({
+            t, readApi, writeApi, actionsDisabled, mutationBusy,
+            loadedSessionId, fetchReminders, fetchSessions
+        }) || { state: ref({enabled: false, active: false}), reset() {}, sync() {} }
+
         // Initial fetch
         onMounted(async () => {
             const fallback = document.getElementById('startup-fallback')
@@ -573,6 +581,7 @@ createApp({
         })
 
         onUnmounted(() => {
+            planUI.reset()
             disposed = true
             requestSequence += 1
             for (const timer of timers) clearTimeout(timer)
@@ -582,6 +591,7 @@ createApp({
         })
 
         return {
+            planUI, plans: planUI.state, planChoices: planUI.choices, canSavePlan: planUI.canSave,
             serverTimezone, editor, editForm, editError, editBlocked, editBatch, canEditBatch, batchScopeLabel, editorElement,
             openEditor, closeEditor, saveEditor, trapEditorFocus, toggleImportance,
             loading, reminders, deliveryIssues, filteredDeliveryIssues, pendingJobIds, toasts, dismissToast, availableSessions,

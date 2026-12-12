@@ -7,7 +7,7 @@
     <script src="./vendor/vue.global.prod.js?v=b72394052eef"></script>
     <link rel="stylesheet" href="./vendor/outfit/outfit.css?v=d5bd0397afac">
     <link rel="stylesheet" href="./vendor/fontawesome/css/icons.min.css?v=ca9ac81eacd6">
-    <link rel="stylesheet" href="./style.css?v=43cf00141bcd">
+    <link rel="stylesheet" href="./style.css?v=99fed6d39c71">
     <!-- Component defaults must precede utility overrides; see FRONTEND_MAINTENANCE.md. -->
     <link rel="stylesheet" href="./vendor/tailwind.min.css?v=68990edc4987">
 </head>
@@ -57,6 +57,78 @@
         <p v-if="loadError" role="alert" class="glass-panel p-4 mb-6 text-red-300">{{ loadError }}</p>
         <p v-if="!loading && reminders.length && !deliveryStatusKnown" role="status" class="glass-panel p-4 mb-6 text-yellow-200">{{ t('deliveryUnavailable') }}</p>
 
+        <nav v-if="plans.enabled" class="plan-tabs" :aria-label="t('planViews')">
+            <button type="button" :aria-pressed="!plans.active" :disabled="actionsDisabled" @click="planUI.switchTab(false)"><i class="fa-regular fa-clock" aria-hidden="true"></i>{{ t('planTimeline') }}</button>
+            <button type="button" :aria-pressed="plans.active" :disabled="actionsDisabled" @click="planUI.switchTab(true)"><i class="fa-solid fa-layer-group" aria-hidden="true"></i>{{ t('planTab') }}</button>
+        </nav>
+        <section v-if="plans.active" class="plan-area" :aria-busy="plans.pending || mutationBusy" aria-labelledby="plan-title">
+            <header class="plan-line">
+                <div><h2 id="plan-title">{{ t('planTab') }}</h2>
+                    <p>{{ t('planSession') }} · {{ t('serverTime') }} {{ plans.zone }}</p>
+                </div>
+                <button v-if="!plans.draft && !plans.error" type="button" class="plan-button preferred" :disabled="actionsDisabled || plans.pending || !plans.available.length" @click="planUI.begin('create')">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i>{{ t('plan_create') }}
+                </button>
+            </header>
+            <p v-if="plans.pending" role="status">{{ t('loading') }}</p>
+            <div v-else-if="plans.error" class="plan-line plan-warning" role="alert">
+                <span>{{ t(plans.error) }}</span>
+                <button type="button" class="plan-button" :disabled="actionsDisabled" @click="scanNetwork">{{ t('planReload') }}</button>
+            </div>
+            <form v-else-if="plans.draft" class="glass-panel plan-form" id="plan-form" @submit.prevent="planUI.submit" @keydown.esc.prevent="!mutationBusy && (plans.draft = null)">
+                <h3>{{ t('plan_' + plans.draft.action) }}</h3>
+                <label v-if="plans.draft.action === 'create'">{{ t('planName') }}
+                    <input v-model="plans.draft.title" type="text" :disabled="mutationBusy" :placeholder="t('planExample')" required>
+                </label>
+                <strong v-else>{{ plans.draft.title }}</strong>
+                <p v-if="plans.draft.action !== 'create'">{{ t('planHelp_' + plans.draft.action) }}</p>
+                <p v-if="planUI.groupById(plans.draft.id)?.paused && ['change','dissolve'].includes(plans.draft.action)" class="plan-warning">{{ t('planMayResume') }}</p>
+                <fieldset v-if="['create','change'].includes(plans.draft.action)" :disabled="mutationBusy">
+                    <legend>{{ t('planSelect') }} · {{ plans.draft.keys.length }}</legend>
+                    <p v-if="plans.draft.action === 'create'">{{ t('planSameOwner') }}</p>
+                    <div class="plan-options custom-scrollbar">
+                        <label v-for="item in planChoices" :key="item.job_id" :class="{'plan-locked': planUI.locked(item)}">
+                            <input type="checkbox" :value="item.job_id" v-model="plans.draft.keys" :disabled="planUI.locked(item)">
+                            <span>{{ item.content }}<small>{{ item.time }} · {{ planUI.ownerName(item.owner_id ? item : planUI.groupById(plans.draft.id)) }}</small></span>
+                        </label>
+                    </div>
+                </fieldset>
+                <footer class="plan-actions">
+                    <button type="button" class="plan-button" :disabled="mutationBusy" @click="plans.draft = null">{{ t('cancel') }}</button>
+                    <button type="submit" class="plan-button preferred" :disabled="!canSavePlan">{{ mutationBusy ? t('submitting') : t(plans.draft.action === 'change' ? 'save' : 'plan_' + plans.draft.action) }}</button>
+                </footer>
+            </form>
+            <template v-else>
+                <p v-if="plans.notice" class="plan-saved" role="status"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> {{ t('planSaved') }} · {{ plans.notice }}</p>
+                <p v-if="!plans.available.length" class="plan-note">{{ t('planNoAvailable') }}</p>
+                <div v-if="!plans.groups.length" class="glass-panel plan-empty">
+                    <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                    <h3>{{ t('planEmpty') }}</h3><p>{{ t('planIntro') }}</p>
+                </div>
+                <article v-for="group in plans.groups" :key="group.plan_id" class="glass-panel plan-card">
+                    <button type="button" class="plan-line plan-head" :aria-expanded="plans.expanded === group.plan_id" @click="plans.expanded = plans.expanded === group.plan_id ? '' : group.plan_id">
+                        <span class="plan-summary"><strong>{{ group.title }}</strong><small>{{ planUI.ownerName(group) }} · {{ t('planMembers') }} {{ group.tasks.length }}</small></span>
+                        <span class="plan-next" :class="{'is-paused': group.paused}">{{ group.paused ? t('planReason_plan') : group.next_run_time ? t('nextTime') + ' · ' + group.next_run_time : t('planNoNext') }}</span>
+                        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    </button>
+                    <div v-if="plans.expanded === group.plan_id" class="plan-detail">
+                        <p v-if="!group.tasks.length">{{ t('planNoMembers') }}</p>
+                        <ol v-else>
+                            <li v-for="item in group.tasks" :key="item.job_id" class="plan-line">
+                                <span class="plan-summary">{{ item.content }}<small>{{ item.is_random ? t('randomTask') : item.repeat === 'interval' ? t('planInterval') : formatRepeat(item.repeat) }}<template v-if="item.time !== item.next_run_time"> · {{ item.time }}</template></small></span>
+                                <span :class="item.status === 'scheduled' ? 'plan-time' : 'plan-state'">{{ planUI.status(item) }}</span>
+                            </li>
+                        </ol>
+                        <footer class="plan-actions">
+                            <button type="button" class="plan-button" :disabled="actionsDisabled" @click="planUI.begin('change', group.plan_id)">{{ t('plan_change') }}</button>
+                            <button type="button" class="plan-button" :disabled="actionsDisabled" @click="planUI.begin(group.paused ? 'resume' : 'pause', group.plan_id)">{{ t(group.paused ? 'plan_resume' : 'plan_pause') }}</button>
+                            <button type="button" class="plan-button quiet" :disabled="actionsDisabled" @click="planUI.begin('dissolve', group.plan_id)">{{ t('plan_dissolve') }}</button>
+                        </footer>
+                    </div>
+                </article>
+            </template>
+        </section>
+        <template v-else>
         <!-- Dynamic User Tree (Admin View) -->
         <div v-if="currentSessionUsers.length > 0" class="mb-8 animate-fade-in" style="animation-delay: 0.05s">
             <h3 class="text-sm font-semibold text-gray-400 mb-3 tracking-widest uppercase flex items-center gap-2">
@@ -154,6 +226,8 @@
                             <span v-if="task.category" class="min-w-0 max-w-full content-wrap text-xs px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">{{ task.category }}</span>
                             <span v-if="task.intent_suspended || task.autonomy_blocked" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('autonomyBlocked') }}</span>
                             <span v-if="task.paused" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('schedulePaused') }}</span>
+                            <span v-if="task._plan_pause_id" class="plan-state">{{ t('planReason_plan') }}</span>
+                            <span v-if="task._plan_missed_at" class="plan-state">{{ t('planStatus_missed') }}</span>
                             <span v-if="task.is_overdue_once" class="text-xs px-3 py-1 rounded-full bg-gray-500/40 text-gray-300">{{ t('overdueOnce') }}</span>
                             <span v-if="pendingJobIds.has(task.job_id)" class="text-xs px-3 py-1 rounded-full bg-yellow-500/20 text-yellow-200">待确认投递</span>
                         </div>
@@ -185,6 +259,7 @@
             </div>
         </div>
 
+        </template>
         <transition name="editor-sheet">
         <div v-if="editor" class="editor-overlay" @keydown.esc.prevent.stop="closeEditor" @keydown.tab="trapEditorFocus">
             <form ref="editorElement" role="dialog" aria-modal="true" aria-labelledby="edit-title" class="editor-panel glass-panel" @submit.prevent="saveEditor">
@@ -302,7 +377,8 @@
     </div>
 
     <p id="startup-fallback" role="status">正在加载提醒页面；若长时间停留，请检查网络并刷新。<br>Loading reminders; if this persists, check the network and refresh.</p>
-    <script src="./i18n.js?v=0037a044def0"></script>
-    <script src="./app.js?v=23cd42ffae3c"></script>
+    <script src="./i18n.js?v=da03a4c63073"></script>
+    <script src="./plans.js?v=8d4e90dbfdd5"></script>
+    <script src="./app.js?v=7a99685495f1"></script>
 </body>
 </html>

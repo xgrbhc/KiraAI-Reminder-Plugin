@@ -234,3 +234,95 @@ button:focus-visible {
     border: 1px solid rgba(239, 68, 68, 0.6) !important;
     box-shadow: 0 0 15px rgba(239, 68, 68, 0.4) !important;
 }
+
+/* Session plans share the dashboard surface and focus palette. */
+.plan-tabs, .plan-actions, .plan-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .65rem;
+}
+.plan-tabs {
+    width: fit-content;
+    max-width: 100%;
+    padding: .3rem;
+    margin-bottom: 1.5rem;
+    border-radius: 1rem;
+    background: rgba(10, 8, 33, .48);
+    gap: .2rem;
+}
+.plan-tabs button, .plan-area .plan-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .6rem;
+    min-height: 44px;
+    padding: .55rem 1rem;
+    border-radius: .75rem;
+    font-size: .9rem;
+    font-weight: 600;
+    color: #dcd9f3;
+}
+.plan-area .plan-button {
+    background: #ffffff0d;
+    border: 1px solid #ffffff26;
+}
+.plan-area .quiet { color: #ffb6c0; background: transparent; border-color: transparent; }
+.plan-tabs button:hover, .plan-area .plan-button:not(:disabled):hover { background: #ffffff22; }
+.plan-tabs [aria-pressed=true], .plan-area .preferred, .plan-area .preferred:not(:disabled):hover {
+    background: #6055d8;
+    color: white;
+}
+.plan-area button:disabled { opacity: .55; cursor: not-allowed; }
+.plan-area { display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem; overflow-wrap: anywhere; }
+.plan-area h2 { font-size: 1.55rem; font-weight: 650; }
+.plan-area h3, .plan-summary strong { font-size: 1.15rem; font-weight: 600; }
+.plan-area p, .plan-area small { display: block; font-size: .875rem; color: #d0cce7; line-height: 1.6; }
+.plan-area small { margin-top: .2rem; font-size: .8rem; }
+.plan-area .plan-saved { color: #adf6db; }
+.plan-area .plan-warning, .plan-state { color: #ffe1a3; font-size: .86rem; }
+.plan-warning { background: #ffb84212; border: 1px solid #ffd88540; border-radius: .8rem; padding: 1rem; }
+.plan-line { justify-content: space-between; }
+.plan-head { width: 100%; text-align: left; padding: 1.4rem 1.6rem; border-radius: inherit; gap: 1rem; }
+.plan-head:hover { background: #ffffff08; }
+.plan-head i { color: #ccc6fa; font-size: .8rem; }
+.plan-head[aria-expanded=true] i { transform: rotate(180deg); }
+.plan-summary { min-width: 0; flex: 1 1 12rem; }
+.plan-next { padding: .35rem .7rem; border-radius: 2rem; background: #9c96ef26; font-size: .85rem; color: #eceaff; }
+.plan-next.is-paused { background: #f5c5701a; color: #ffe1a3; }
+.plan-detail { padding: 0 1.6rem 1.35rem; }
+.plan-detail li { padding: 1rem 0; border-top: 1px solid #ffffff1a; }
+.plan-detail li::before { content: ''; width: .42rem; height: .42rem; border-radius: 50%; background: #aca6fe; }
+.plan-time { font-variant-numeric: tabular-nums; font-size: .92rem; color: #a8efd9; }
+.plan-actions { padding-top: 1rem; border-top: 1px solid #ffffff1a; }
+.plan-actions .quiet { margin-left: auto; }
+.plan-form { display: grid; grid-template-columns: minmax(0,1fr); padding: 1.6rem; gap: 1.1rem; }
+.plan-form input[type=text] {
+    display: block;
+    width: 100%;
+    margin-top: .5rem;
+    background: #0e0d2c66;
+    padding: .8rem;
+    color: white;
+    border: 1px solid #ffffff33;
+    border-radius: .75rem;
+}
+.plan-form fieldset { min-width: 0; }
+.plan-options { margin-top: .6rem; max-height: 44vh; overflow-y: auto; }
+.plan-options label { cursor: pointer; display: flex; align-items: center; gap: .8rem; padding: .8rem; border-radius: .75rem; }
+.plan-options label:hover, .plan-options label:has(input:checked) { background: #aca6fe1c; }
+.plan-options input { width: 1.15rem; height: 1.15rem; flex-shrink: 0; accent-color: #a7a3ff; }
+.plan-options .plan-locked { opacity: .55; cursor: not-allowed; }
+.plan-empty { padding: 3rem 1.5rem; text-align: center; }
+.plan-empty i { color: #b9b1fa; font-size: 1.75rem; margin-bottom: 1rem; }
+.plan-empty p { margin-top: .5rem; }
+@media (max-width: 600px) {
+    .plan-head, .plan-form { padding: 1rem; }
+    .plan-detail { padding: 0 1rem 1rem; }
+    .plan-head .plan-next { order: 3; flex-basis: 100%; text-align: center; }
+    .plan-detail li .plan-summary { flex-basis: calc(100% - 2rem); }
+    .plan-detail li > :last-child { margin-left: 1.1rem; }
+    .plan-actions .plan-button { flex: 1 1 auto; padding-inline: .65rem; }
+    .plan-tabs { width: 100%; }
+    .plan-tabs button { flex: 1; padding-inline: .35rem; }
+}

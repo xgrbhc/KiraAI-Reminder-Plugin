@@ -167,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith("/dashboard/"):
             name = unquote(route.removeprefix("/dashboard/"))
             target = (WEB / name).resolve()
-            core_file = name in {"index.html", "app.js", "i18n.js", "style.css"}
+            core_file = name in {"index.html", "app.js", "plans.js", "i18n.js", "style.css"}
             vendor_file = (
                 target.is_relative_to((WEB / "vendor").resolve())
                 and target.suffix in {".js", ".css", ".woff", ".woff2", ".ttf"}

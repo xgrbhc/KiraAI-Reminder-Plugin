@@ -14,7 +14,8 @@ const manifest = JSON.parse(read('vendor/asset-manifest.json'))
 test('dashboard scripts and styles are shipped relative assets, without CDN fallback', () => {
     const html = read('index.html')
     const resources = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(match => match[1])
-    assert.equal(resources.length, 7)
+    assert.equal(resources.length, 8)
+    assert.ok(html.indexOf('./plans.js') < html.indexOf('./app.js'))
     for (const relative of resources) {
         assert.ok(relative.startsWith('./'), relative)
         const [name, version] = relative.split('?v=')

@@ -65,6 +65,7 @@ function dashboard(options = {}) {
         URLSearchParams, Date, Set, console,
     }
     vm.runInNewContext(translations, scope)
+    vm.runInNewContext(fs.readFileSync(path.join(web, 'plans.js'), 'utf8'), scope)
     vm.runInNewContext(source, scope)
     return { ui, calls, timers, mount, unmount, scope,
         changeLocale: locale => contextListener?.({ locale }),
@@ -935,4 +936,103 @@ test('error text cannot initiate a token challenge', async () => {
     await h.ui.confirmDelete()
     assert.equal(h.ui.needsDeleteToken.value, false)
     assert.equal(h.posts().length, 1)
+})
+
+function planHarness(options = {}) {
+    const owner = { owner_type: 'user', owner_id: 'alice' }
+    const items = ['a', 'b', 'c'].map((job_id, i) => ({ ...owner, job_id, content: job_id,
+        time: '2099-06-01 09:00', owner_id: i === 2 ? 'bob' : 'alice' }))
+    const page = { status: 'ok', available: items, data: [], snapshot: 'rev1' }
+    const h = dashboard({ post: options.post, get: async endpoint => {
+        if (endpoint.startsWith('plans/')) return options.read ? options.read(endpoint) : page
+        if (endpoint.startsWith('reminders/')) return { status: 'ok', plans_enabled: true, data: items }
+        return { status: 'ok', data: [] }
+    } })
+    return { h, page, ui: h.ui, state: h.ui.plans.value, plans: h.ui.planUI }
+}
+
+test('JSON sessions never invoke the plan API, supported sessions load on demand', async () => {
+    const legacy = dashboard()
+    await legacy.load()
+    await legacy.ui.planUI.switchTab(true)
+    assert.equal(legacy.ui.plans.value.enabled, false)
+    assert(!legacy.calls.some(c => c.endpoint.startsWith('plans/')))
+    const {h, plans, state} = planHarness()
+    await h.load()
+    assert(state.enabled && !state.active)
+    assert(!h.calls.some(c => c.endpoint.startsWith('plans/')))
+    await plans.switchTab(true)
+    assert.equal(state.available.length, 3)
+    assert.equal(h.calls.at(-1).endpoint, 'plans/A%3Adm%3Au1')
+})
+
+test('plan draft locks other owners and sends a single snapshot-bound creation', async () => {
+    const response = deferred()
+    const {h, ui, plans, state} = planHarness({post: () => response.promise})
+    await h.load()
+    await plans.switchTab(true)
+    plans.begin('create')
+    assert(!ui.canSavePlan.value)
+    state.draft.title = ' Goal '
+    state.draft.keys = ['a']
+    assert(!plans.locked(state.available[1]) && plans.locked(state.available[2]))
+    const first = plans.submit()
+    await plans.submit()
+    assert.equal(h.posts().length, 1)
+    assert.deepEqual(h.posts()[0].payload, {session_id: 'A:dm:u1', snapshot:'rev1', title:'Goal', job_ids:['a']})
+    response.resolve({status:'ok',plan_id:'new'})
+    await first
+    assert.equal(state.draft, null)
+    assert.equal(state.notice, 'Goal')
+    assert.equal(ui.mutationBusy.value, false)
+})
+
+test('a late plan response cannot display a previous session or reopen a form', async () => {
+    const late = deferred()
+    const {h, ui, plans, state, page} = planHarness({read: () => late.promise})
+    await h.load()
+    const request = plans.switchTab(true)
+    ui.sessionId.value = 'B:dm:bob'
+    late.resolve(page)
+    await request
+    plans.begin('create')
+    assert(!state.active && !state.enabled && !state.draft && !state.snapshot && !state.available.length)
+})
+
+test('conflicts block resubmission and member changes preserve the plan revision', async () => {
+    const {h, ui, plans, state, page} = planHarness({post: async () => ({status:'error',code:'conflict'})})
+    page.data = [{plan_id:'p',owner_id:'alice',owner_type:'user',title:'Goal',revision:2,paused:true,
+        tasks:[{job_id:'a',content:'One',status:'paused',pause_reasons:['plan']}]}]
+    page.available.shift()
+    await h.load()
+    await plans.switchTab(true)
+    plans.begin('change','p')
+    assert.deepEqual(plain(ui.planChoices.value.map(row => row.job_id)), ['a','b'])
+    assert(!ui.canSavePlan.value)
+    state.draft.keys = []
+    await plans.submit()
+    assert.equal(state.error,'planConflict')
+    assert.equal(h.posts()[0].payload.revision,2)
+    await plans.submit()
+    assert.equal(h.posts().length,1)
+    await ui.scanNetwork()
+    assert(!state.draft && !state.error)
+})
+
+test('invalid plan responses disable writes and leave the timeline available', async () => {
+    const {h, ui, plans, state} = planHarness({read: async () => ({status:'ok',data:[]})})
+    await h.load()
+    await plans.switchTab(true)
+    assert.equal(state.error,'planUnavailable')
+    await plans.switchTab(false)
+    assert.equal(ui.reminders.value.length,3)
+    assert(!state.active)
+})
+
+test('a plan suspension or missed date never counts as active', async () => {
+    const {h,ui} = planHarness()
+    await h.load()
+    ui.reminders.value = [record('one'), {...record('two'),_plan_pause_id:'p'}, {...record('three'),_plan_missed_at:'old'}]
+    assert.equal(ui.activeCount.value,1)
+    assert.equal(ui.pausedCount.value,1)
 })
