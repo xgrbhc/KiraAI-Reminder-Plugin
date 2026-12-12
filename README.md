@@ -10,7 +10,7 @@
 
 版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [v3.5.0 独立复核与下一版计划](docs/REVIEW_2026-12-12_V350.md) 开始。
 
-当前版本继续使用 JSON，安装或更新无需转换历史数据。[SQLite 适配器](docs/SQLITE_ADAPTER.md)和[长期计划分组、详情及整组暂停恢复](docs/AUTONOMY_AND_PLANS.md#最近安排与暂停恢复)仅用于隔离验证。计划功能尚无聊天和管理页入口。
+当前版本继续使用 JSON，安装或更新无需转换历史数据。[SQLite 适配器](docs/SQLITE_ADAPTER.md)和[长期计划管理页](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)仅在隔离实例中验证。默认 JSON 页面仍显示原时间列表，尚未开放聊天计划工具。
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
@@ -64,7 +64,7 @@
 
 若聊天中的 LLM 或其他管理页面同时修改任务，保存会提示冲突并保留输入。复制需要的内容，关闭编辑、刷新，再重新打开任务核对保存。请求中断时同样先刷新核对结果，避免重复操作。
 
-开发者修改 `web/app.js`、`web/i18n.js` 或 `web/style.css` 后运行 `node web/version-assets.cjs` 更新资源内容标识；修改模板涉及 Tailwind 类名时运行 `npm --prefix web run build`。检查命令：`node web/version-assets.cjs --check`。
+开发者修改 `web/app.js`、`web/plans.js`、`web/i18n.js` 或 `web/style.css` 后运行 `node web/version-assets.cjs` 更新资源内容标识。修改模板涉及 Tailwind 类名时运行 `npm --prefix web run build`。使用 `node web/version-assets.cjs --check` 核验资源。
 
 ### 1. 结构部署
 将此项目放入您的主程序 `data/plugins/` 目录下，层级树应为：
@@ -98,6 +98,7 @@ KiraAI/
                 ├── web/
                 │    ├── index.html
                 │    ├── app.js
+                │    ├── plans.js
                 │    ├── i18n.js
                 │    ├── style.css
                 │    └── vendor/       # Bundled JS, CSS, fonts and licenses
@@ -185,7 +186,7 @@ Mode changes preserve saved tool selections and schedules. `trusted_admin` autom
 
 安装并重启 KiraAI 后，可在主 WebUI 左侧侧边栏进入：`提醒 / Reminders`。
 
-`web/index.html` 从同目录加载 `i18n.js`、`app.js` 和 `style.css`；`app.js` 仍使用主 WebUI 注入的 `window.PluginPageContext` 调用插件 API。页面资源不需要额外注册静态路由。
+`web/index.html` 从同目录加载 `i18n.js`、`plans.js`、`app.js` 和 `style.css`。页面使用 KiraAI WebUI 注入的 `window.PluginPageContext` 调用插件 API，无需额外注册静态路由。
 
 Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并随插件放在 `web/vendor/`，浏览器不再从外部 CDN 获取这些资源。新增资源约 1.1 MiB，界面操作和认证方式保持不变；普通用户不需要 Node/npm。这仅消除插件页面资源的外网依赖，不代表 Kira 的模型服务可以离线运行。
 

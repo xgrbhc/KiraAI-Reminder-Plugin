@@ -35,6 +35,10 @@
 
 ## 轻量回归检查
 
+计划视图的逻辑独立放在 `web/plans.js`，在 `app.js` 之前加载，共 8 个带指纹的直接资源。样式在 `web/style.css`，中英文文本在 `web/i18n.js`。仅服务端返回 `plans_enabled` 时显示切换按钮。时间列表筛选独立保留。
+
+使用带宿主依赖、pytest 和 Playwright 的隔离 Python 环境执行 `python -m pytest tests/browser_plans.py -q`。可用 `REMINDER_TEST_CHROMIUM` 指定已安装的 Chromium 可执行文件。该可选用例在临时目录运行真实调度器和 SQLite，通过测试桥接调用插件 API 方法，覆盖中文桌面和英文手机宽度。宿主路由与匿名访问另用 `python tests/host_smoke.py` 检查。浏览器测试不使用真实账号，不启动外部服务。
+
 资源文件存在、样式类已生成、测试通过，**不等于最终样式一定正确**。修改资源引入方式、加载顺序或通用面板规则后，至少检查上面几类实际显示效果，包含卡片悬停和键盘焦点；不需要完整遍历全部功能。
 
 在插件目录运行：
