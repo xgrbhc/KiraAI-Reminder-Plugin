@@ -76,10 +76,12 @@ async def exercise():
         assert len(registered_names()) == len(comp.tools) == 19
         assert set(registered_names()) == set(comp.tools)
         assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call"))
-        assert len(comp.pages) == 1 and len(comp.api_routes) == 6
+        assert len(comp.pages) == 1 and len(comp.api_routes) == 8
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(f"/api/plugin/{pid}/sessions")
             assert response.status_code == 401, response
+            assert (await client.get(f"/api/plugin/{pid}/plans/{sid}")).status_code == 401
+            assert (await client.post(f"/api/plugin/{pid}/plans/create", json={})).status_code == 401
         old_scheduler = plugin._scheduler
         old_task = plugin._health_task
         if phase == "load":

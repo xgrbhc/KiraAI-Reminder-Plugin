@@ -720,9 +720,16 @@ class ReminderPlugin(BasePlugin):
     async def api_get_sessions(self):
         try:
             data = await self._storage.load()
+            plan_session_ids = []
+            if getattr(self._storage, "backend", None) is not None:
+                from .web_plans import plan_sessions
+
+                plan_session_ids = await plan_sessions(self)
+                for sid in plan_session_ids:
+                    data.setdefault(sid, [])
             sessions = []
             for k, v in data.items():
-                if len(v) > 0:
+                if len(v) > 0 or k in plan_session_ids:
                     creators = {}
                     for r in v:
                         uid = r.get("creator_id", "unknown")
@@ -759,13 +766,28 @@ class ReminderPlugin(BasePlugin):
                         meta["autonomy_blocked"] = state is None or not coordinator.permits(
                             state, sid, followup=True, intent_id=str(record.get("intent_id") or ""),
                         )
-            return {"status": "ok", "server_timezone": str(get_local_now().astimezone().tzinfo), "data": [
+            result = {"status": "ok", "server_timezone": str(get_local_now().astimezone().tzinfo), "data": [
                 dict(record, **meta, **reminder_schedule_info(scheduler, record))
                 for record, meta in zip(reminders, metadata)
             ]}
+            if getattr(self._storage, "backend", None) is not None:
+                result["plans_enabled"] = True
+            return result
         except Exception as e:
             logger.error(f"[Reminder] WebUI 获取提醒列表失败: {e}")
             return {"status": "error", "msg": str(e)}
+
+    @register.api("GET", "/plans/{session_id}")
+    async def api_get_plans(self, session_id: str):
+        from .web_plans import dashboard_plans
+
+        return await dashboard_plans(self, session_id)
+
+    @register.api("POST", "/plans/{action}")
+    async def api_action_plans(self, action: str, payload: dict):
+        from .web_plans import dashboard_plans
+
+        return await dashboard_plans(self, payload.get("session_id"), action=action, payload=payload)
 
     @register.api("GET", "/deliveries/{session_id}")
     async def api_get_deliveries(self, session_id: str):

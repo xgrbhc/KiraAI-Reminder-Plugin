@@ -116,6 +116,8 @@ def test_registered_entry_points(reminder_main):
     ]
     assert {(route["method"], route["path"], route["auth"]) for route in components.api_routes} == {
         ("GET", "/sessions", True),
+        ("GET", "/plans/{session_id}", True),
+        ("POST", "/plans/{action}", True),
         ("GET", "/reminders/{session_id}", True),
         ("POST", "/reminders/confirm-delete", True),
         ("POST", "/reminders/{action}", True),
@@ -137,7 +139,7 @@ def test_fresh_main_import_keeps_single_registration_set(reminder_main):
             assert set(components.tools) == TOOL_NAMES
             assert len(components.hooks) == 9
             assert len(components.pages) == 1
-            assert len(components.api_routes) == 6
+            assert len(components.api_routes) == 8
     finally:
         _plugin_components["reminder_plugin"] = original
         for module_name in tuple(sys.modules):
