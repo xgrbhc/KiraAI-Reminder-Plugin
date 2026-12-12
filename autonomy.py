@@ -36,30 +36,13 @@ from .identity import (
     build_bot_principal_id,
 )
 from .job_sync import inactive, reminder_job_commit, schedule_key
+from .state_validation import validate_autonomy_state
 from .storage import ReminderStorage, ReminderStorageError, modify_followups
 from .time_utils import get_local_now, parse_time_string
 
 
 def now_str() -> str:
     return get_local_now().strftime("%Y-%m-%d %H:%M")
-
-
-def validate_autonomy_state(state: dict[str, Any]) -> None:
-    """Reject malformed containers without interpreting them as legacy defaults."""
-    if not isinstance(state, dict):
-        raise ReminderStorageError("autonomous_state.json 必须是 JSON 对象")
-    sessions = state.get("sessions", {})
-    if not isinstance(sessions, dict):
-        raise ReminderStorageError("autonomous_state.json 的 sessions 必须是对象")
-    for session_state in sessions.values():
-        if not isinstance(session_state, dict):
-            raise ReminderStorageError("autonomous_state.json 的会话状态必须是对象")
-        intents = session_state.get("intents", [])
-        if not isinstance(intents, list) or any(not isinstance(intent, dict) for intent in intents):
-            raise ReminderStorageError("autonomous_state.json 的 intents 必须是对象列表")
-        times = session_state.get("random_check_times", [])
-        if not isinstance(times, list) or any(not isinstance(value, str) for value in times):
-            raise ReminderStorageError("autonomous_state.json 的 random_check_times 必须是字符串列表")
 
 
 def ensure_autonomy_root(state: dict[str, Any]) -> dict[str, Any]:

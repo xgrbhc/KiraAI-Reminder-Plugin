@@ -13,9 +13,7 @@ from typing import AsyncGenerator, Dict, List
 
 from core.plugin import logger
 
-
-class ReminderStorageError(RuntimeError):
-    """Raised when persisted data cannot be read or validated safely."""
+from .state_validation import ReminderStorageError, validate_records
 
 
 def write_json_atomic(path: Path, data: dict, *, indent: int = 2) -> None:
@@ -35,25 +33,6 @@ def write_json_atomic(path: Path, data: dict, *, indent: int = 2) -> None:
             os.close(fd)
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
-
-
-def validate_records(data: dict, filename: str) -> None:
-    """Keep legacy fields optional while protecting the session containers."""
-    for sid, records in data.items():
-        if not isinstance(records, list):
-            raise ReminderStorageError(f"{filename} 会话 {sid!r} 必须为列表")
-        seen = set()
-        for index, record in enumerate(records):
-            if not isinstance(record, dict):
-                raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项必须为对象")
-            if filename == "reminders.json" and record.get("job_id"):
-                job_id = str(record["job_id"])
-                if job_id in seen:
-                    raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项 job_id 重复")
-                seen.add(job_id)
-            if (filename == "delivery_state.json" and "reminder" in record
-                    and not isinstance(record["reminder"], dict)):
-                raise ReminderStorageError(f"{filename} 会话 {sid!r} 第 {index + 1} 项提醒快照必须为对象")
 
 
 class ReminderStorage:
