@@ -4,7 +4,9 @@
 
 2026-12-13 更新。[AI 自有回看](SELF_CHECK.md)、[SQLite 独占接管与故障恢复](SQLITE_ADAPTER.md)和[单层计划服务](AUTONOMY_AND_PLANS.md#隔离实例中的单层计划)已完成本地隔离验证。尚未启用线上迁移，计划没有公开入口。按[使用规模](REQUIREMENTS.md#10-使用规模与验收重心2026-12-13)优先覆盖少于 100 条的场景，暂缓大批量压测和分页。
 
-“答辩准备”已覆盖[最近安排、单项改期、整组暂停和恢复](AUTONOMY_AND_PLANS.md#最近安排与暂停恢复)，并通过[中英文管理页隔离验证](AUTONOMY_AND_PLANS.md#管理页隔离验证)。下一步设计[按需查询及分组工具](AUTONOMY_AND_PLANS.md#下一步的入口方案)，明确混合消息来源、权限和最小返回内容，评估输入量和缓存影响。普通提醒不强制归组。并行保留[模型体验验收](MODEL_EVALUATION.md)。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。
+“答辩准备”已覆盖[最近安排、单项改期、整组暂停和恢复](AUTONOMY_AND_PLANS.md#最近安排与暂停恢复)，通过[中英文管理页](AUTONOMY_AND_PLANS.md#管理页隔离验证)和[按需查询及分组工具](AUTONOMY_AND_PLANS.md#对话工具隔离验证)隔离验证。普通提醒不强制归组。
+
+已用两条合成任务交替操作聊天工具与管理页接口，覆盖并发恢复、重启及暂停计划导出。下一步把 JSON 副本导入、SQLite 独占接管、计划操作、备份核验、停用和回退串成可重复演练，明确切换条件和回退影响。保留[模型体验验收](MODEL_EVALUATION.md)。真实切换另行确认。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。
 
 ## 实施顺序
 

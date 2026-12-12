@@ -10,7 +10,7 @@
 
 版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [v3.5.0 独立复核与下一版计划](docs/REVIEW_2026-12-12_V350.md) 开始。
 
-当前版本继续使用 JSON，安装或更新无需转换历史数据。[SQLite 适配器](docs/SQLITE_ADAPTER.md)和[长期计划管理页](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)仅在隔离实例中验证。默认 JSON 页面仍显示原时间列表，尚未开放聊天计划工具。
+当前版本继续使用 JSON，安装或更新无需转换历史数据。[SQLite 适配器](docs/SQLITE_ADAPTER.md)、[长期计划管理页](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)和[对话计划工具](docs/AUTONOMY_AND_PLANS.md#对话工具隔离验证)仅在隔离实例中验证。普通安装仍显示原时间列表，聊天工具不变。
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
