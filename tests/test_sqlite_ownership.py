@@ -102,6 +102,34 @@ def test_startup_reserves_database_before_migration_and_releases_on_failure(
     asyncio.run(asyncio.wait_for(run(), timeout=15))
 
 
+def test_termination_during_startup_cannot_leave_an_unowned_scheduler(
+    tmp_path, reminder_main, monkeypatch
+):
+    async def run():
+        first = await store.SQLiteStore.create(tmp_path / "runtime.db")
+        plugin = make_plugin(reminder_main, first)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def wait():
+            entered.set()
+            await release.wait()
+
+        monkeypatch.setattr(plugin, "_migrate_identity_schema", wait)
+        start = asyncio.create_task(plugin.initialize())
+        await entered.wait()
+        stop = asyncio.create_task(plugin.terminate())
+        await asyncio.sleep(0)
+        try:
+            assert not stop.done()
+        finally:
+            release.set()
+            await asyncio.gather(start, stop)
+        assert not plugin._scheduler.running and plugin._health_task is None
+        await first.close()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=15))
+
+
 def test_process_cannot_take_over_until_holder_exits(tmp_path):
     child = """
 import asyncio, os, sys

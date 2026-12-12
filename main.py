@@ -113,6 +113,7 @@ class ReminderPlugin(BasePlugin):
         # 待确认删除缓存: token -> {session_id, job_ids, content, expires_at}
         self._pending: Dict[str, Any] = {}
         self._health_task: Optional[asyncio.Task] = None
+        self._lifecycle_lock = asyncio.Lock()
         self._fire_semaphore = asyncio.Semaphore(3)  # 最多同时 3 个提醒触发写入并发
 
     @staticmethod
@@ -147,18 +148,19 @@ class ReminderPlugin(BasePlugin):
         return migrated
 
     async def initialize(self):
-        backend = getattr(self._storage, "backend", None)
+        backend = getattr(getattr(self, "_storage", None), "backend", None)
         if backend is None:
             return await self._initialize_services()
-        await backend.claim_scheduler(self)
-        try:
-            await self._initialize_services()
-        except BaseException:
-            # A queued shutdown must finish before the next owner can rebuild jobs.
-            await asyncio.sleep(0)
-            if not self._scheduler or not self._scheduler.running:
-                await backend.release_scheduler(self)
-            raise
+        async with self._lifecycle_lock:
+            await backend.claim_scheduler(self)
+            try:
+                await self._initialize_services()
+            except BaseException:
+                # A queued shutdown must finish before the next owner can rebuild jobs.
+                await asyncio.sleep(0)
+                if not self._scheduler or not self._scheduler.running:
+                    await backend.release_scheduler(self)
+                raise
 
     async def _initialize_services(self):
         if hasattr(self, "_self_checks"):
@@ -200,6 +202,15 @@ class ReminderPlugin(BasePlugin):
         logger.info("[Reminder] 插件初始化完成，调度器与健康检查已启动")
 
     async def terminate(self):
+        backend = getattr(getattr(self, "_storage", None), "backend", None)
+        if backend is None:
+            return await self._terminate_services()
+        async with self._lifecycle_lock:
+            await self._terminate_services()
+            if not self._scheduler or not self._scheduler.running:
+                await backend.release_scheduler(self, retire=True)
+
+    async def _terminate_services(self):
         self._checks().close()
         if self._health_task:
             self._health_task.cancel()
@@ -218,9 +229,6 @@ class ReminderPlugin(BasePlugin):
         self._source_resolver().reset()
         self._confirmation_routes().pending.reset()
 
-        backend = getattr(getattr(self, "_storage", None), "backend", None)
-        if backend is not None and (not self._scheduler or not self._scheduler.running):
-            await backend.release_scheduler(self, retire=True)
         logger.info("[Reminder] 插件已终止")
 
     # ──────── 内部调度辅助 ────────
