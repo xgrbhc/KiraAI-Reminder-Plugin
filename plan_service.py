@@ -23,7 +23,7 @@ class PlanService:
         self.schedule_tools = schedule_tools
         self.backend = getattr(plugin._storage, "backend", None)
         if self.backend is None:
-            raise ReminderStorageError("计划管理仅在隔离 SQLite 实例中可用")
+            raise ReminderStorageError("计划管理需要启用 SQLite")
 
     def _allowed(self, db, event, actor, operation):
         # Synchronous checks only. No host I/O while a transaction is open.

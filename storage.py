@@ -79,6 +79,10 @@ class ReminderStorage:
 
     def _unsafe_save(self, data: Dict[str, List[Dict]]):
         try:
+            from .storage_selection import selected
+
+            if selected(self.path.parent):
+                raise ReminderStorageError("已切换至 SQLite，拒绝继续写入原 JSON")
             if self._validator is not None:
                 self._validator(data)
             write_json_atomic(self.path, data)

@@ -1,4 +1,4 @@
-"""Opt-in async storage for isolated plugin instances. No automatic JSON migration."""
+"""Opt-in async storage for a single plugin instance. No automatic JSON migration."""
 
 from __future__ import annotations
 

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import httpx
 from fastapi import FastAPI
 
-from _loader import PLUGIN_DIR
+from _loader import PLUGIN_DIR, load_plugin_module
 
 
 async def deliver_one(plugin, sid):
@@ -98,10 +98,48 @@ async def exercise():
                 await deliver_one(plugin, sid)
                 if VERSION == "v3.5.0":
                     await exercise_local_tool(plugin, sid)
+                    await exercise_cutover(manager, pid, plugin, sid)
                 await manager.terminate(pid)
         assert old_task.done() and not old_scheduler.running
     assert not registered_names()
     print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
+
+
+async def exercise_cutover(manager, pid, plugin, sid):
+    """Reproduce the disabled reload path used during a single-plugin cutover."""
+    from core.plugin.handlers import EventType, event_handler_reg
+    from core.provider import LLMRequest
+    from core.tag import TagSet
+    from _events import batch, message
+
+    selection = load_plugin_module("storage_selection")
+    folder = plugin._storage.path.parent
+    await plugin._autonomy_storage.save(await plugin._autonomy_storage.load())
+    await manager.set_plugin_enabled(pid, False)
+    assert not manager.get_plugin_inst(pid) and not plugin._scheduler.running
+    await manager.reload(pid)
+    assert not manager.get_plugin_inst(pid) and not manager.is_plugin_enabled(pid)
+    snapshot = folder.parent / "trial"
+    selection.offline.rehearse(folder, snapshot, require_all=True)
+    await selection.activate(folder, snapshot, folder.parent / "initial")
+    await manager.set_plugin_enabled(pid, True)
+    for phase in ("enable", "reload"):
+        active = manager.get_plugin_inst(pid)
+        assert active and active._scheduler.running
+        assert active._storage.backend.path == (folder / selection.DATABASE).resolve()
+        assert (await active.api_get_reminders(sid))["plans_enabled"]
+        assert (await active.api_get_plans(sid))["status"] == "ok"
+        request = LLMRequest(tool_set=active.ctx.tool_mgr.build_tool_set())
+        event = batch(message(group=None, bot="bot"), adapter="Test")
+        for handler in event_handler_reg.get_handlers(EventType.ON_LLM_REQUEST):
+            await handler.exec_handler(event, request, TagSet())
+        assert "list_reminder_plans" in request.tool_set
+        assert "manage_reminder_plan" in request.tool_set
+        assert "manage_reminder_plan" not in active.ctx.tool_mgr.tool_set
+        if phase == "enable":
+            await manager.reload(pid)
+            assert not active._scheduler.running
+    print("Disabled reload, SQLite activation, request-local tools and SQLite reload passed")
 
 
 async def exercise_local_tool(plugin, sid):

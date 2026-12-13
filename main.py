@@ -148,13 +148,23 @@ class ReminderPlugin(BasePlugin):
         return migrated
 
     async def initialize(self):
-        backend = getattr(getattr(self, "_storage", None), "backend", None)
-        if backend is None:
-            return await self._initialize_services()
-        async with self._lifecycle_lock:
+        async with getattr(self, "_lifecycle_lock", None) or asyncio.Lock():
+            backend = getattr(getattr(self, "_storage", None), "backend", None)
+            if backend is None and isinstance(self._storage, ReminderStorage):
+                from .storage_selection import open_selected
+
+                backend = await open_selected(self._storage.path.parent)
+                if backend is not None:
+                    self._storage = backend.reminders
+                    self._autonomy_storage = backend.autonomy
+                    self._delivery_storage = backend.deliveries
+                    self._delivery = DeliveryTracker(backend.deliveries, backend.reminders)
+            if backend is None:
+                return await self._initialize_services()
             await backend.claim_scheduler(self)
             try:
                 await self._initialize_services()
+                logger.info("[Reminder] SQLite 存储已启用，调度恢复完成")
             except BaseException:
                 # A queued shutdown must finish before the next owner can rebuild jobs.
                 await asyncio.sleep(0)
@@ -202,12 +212,10 @@ class ReminderPlugin(BasePlugin):
         logger.info("[Reminder] 插件初始化完成，调度器与健康检查已启动")
 
     async def terminate(self):
-        backend = getattr(getattr(self, "_storage", None), "backend", None)
-        if backend is None:
-            return await self._terminate_services()
-        async with self._lifecycle_lock:
+        async with getattr(self, "_lifecycle_lock", None) or asyncio.Lock():
+            backend = getattr(getattr(self, "_storage", None), "backend", None)
             await self._terminate_services()
-            if not self._scheduler or not self._scheduler.running:
+            if backend is not None and (not self._scheduler or not self._scheduler.running):
                 await backend.release_scheduler(self, retire=True)
 
     async def _terminate_services(self):
