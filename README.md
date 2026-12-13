@@ -12,7 +12,7 @@
 
 默认安装继续使用 JSON，更新不会自动迁移。显式完成[独立 SQLite 切换](docs/SQLITE_ADAPTER.md#正式切换)后，管理页可在时间列表和[长期计划](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)之间切换，符合权限的会话可使用[计划对话工具](docs/AUTONOMY_AND_PLANS.md#对话工具隔离验证)。原有提醒不会自动归组。
 
-**已切换的实例**以 `reminders.sqlite3` 为准。原三份 JSON 留作切换基线，勿修改、删除或交给旧版插件继续调度。备份和回退请从当前库[完整导出](docs/SQLITE_ADAPTER.md#备份和回退)。不要直接更新到不支持这套存储的旧代码。
+**已切换的实例**以 `reminders.sqlite3` 为准。原三份 JSON 留作切换基线，勿修改、删除或交给旧版插件继续调度。[备份与恢复指南](docs/SQLITE_ADAPTER.md#备份和回退)提供只读导出、校验、恢复到新目录和 JSON 回退命令。不要直接更新到不支持这套存储的旧代码。
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)

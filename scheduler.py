@@ -11,17 +11,15 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from core.plugin import logger
 from core.chat.message_elements import Text
 from core.chat.message_utils import MessageChain
+from core.plugin import logger
 
-from .config import (
-    AUTONOMOUS_DAILY_JOB_ID, AUTONOMOUS_FOLLOWUP_JOB_ID, AUTONOMOUS_RANDOM_JOB_ID, AUTONOMOUS_RANDOM_PLAN_JOB_ID,
-)
-from .identity import EventOrigin, PrincipalKind
 from .delivery import DeliveryTracker
+from .identity import EventOrigin, PrincipalKind
 from .job_sync import inactive, schedule_key
 from .self_check import CAPABILITY, is_self_check
+from .state_validation import validate_job_ids
 from .storage import ReminderStorage, ReminderStorageError, in_session
 from .time_utils import get_local_now, parse_time_string
 
@@ -145,14 +143,7 @@ class ReminderScheduler:
     async def _restore_jobs(self, *, strict: bool) -> None:
         data = await self._storage.load()
         if strict:
-            seen = {AUTONOMOUS_DAILY_JOB_ID, AUTONOMOUS_FOLLOWUP_JOB_ID, AUTONOMOUS_RANDOM_PLAN_JOB_ID}
-            for records in data.values():
-                for item in records:
-                    key = item.get("job_id")
-                    if (not isinstance(key, str) or not key or key in seen
-                            or key.startswith(AUTONOMOUS_RANDOM_JOB_ID + "_")):
-                        raise ReminderStorageError("任务编号缺失、跨会话重复或与自主调度冲突，不能安全重建调度")
-                    seen.add(key)
+            validate_job_ids(data)
         now = get_local_now()
         restored = overdue = 0
         for sid, reminders in data.items():

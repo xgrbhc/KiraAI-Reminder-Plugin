@@ -179,19 +179,30 @@ def _write(path, raw):
 
 def export_backup(db: sqlite3.Connection, target: Path) -> None:
     """Write current rows, never comparing them to the original import hashes."""
+    write_backup(target, *snapshot(db))
+
+
+def snapshot(db: sqlite3.Connection) -> tuple[dict[str, bytes], dict]:
+    """Materialize one generation before releasing an online reader's lock."""
     if not db.in_transaction:
         raise RuntimeError("导出需要一致的读取事务")
     roots = dict(db.execute("SELECT name, root FROM documents"))
     if set(roots) != set(FILES) or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ReminderStorageError("备份文档缺失或数据库存在孤立记录")
     plans = read_plans(db)
+    documents = {}
+    for name in FILES:
+        raw = _encode(_export(db, name, roots[name])).encode()
+        _parse(name, raw)
+        documents[name] = raw
+    return documents, plans
+
+
+def write_backup(target: Path, documents: dict[str, bytes], plans: dict) -> None:
     target.mkdir(mode=0o700)
     hashes = {}
     for name in (*FILES, PLAN_FILE):
-        obj = plans if name == PLAN_FILE else _export(db, name, roots[name])
-        raw = _encode(obj).encode()
-        if name != PLAN_FILE:
-            _parse(name, raw)
+        raw = _encode(plans).encode() if name == PLAN_FILE else documents[name]
         _write(target / name, raw)
         hashes[name] = hashlib.sha256(raw).hexdigest()
     # Publish the completion marker only after its bytes have been flushed and checked.
@@ -252,6 +263,12 @@ def _read_backup(target):
 def read_json_fallback(target: Path) -> dict[str, bytes]:
     """Preserve suspensions as reversible manual pauses in the group-free JSON copy."""
     documents, _ = read_backup(target)
+    return json_fallback(documents)
+
+
+def json_fallback(documents: dict[str, bytes]) -> dict[str, bytes]:
+    """Derive a separate rollback copy from already verified document bytes."""
+    documents = documents.copy()
     data = _parse(REMINDERS, documents[REMINDERS])
     for rows in data.values():
         for item in rows:

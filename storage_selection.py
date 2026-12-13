@@ -3,7 +3,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import stat
 from pathlib import Path
 
@@ -43,12 +42,17 @@ def _hashes(documents):
 def _verify(folder):
     from . import sqlite_documents as sql
 
+    with sql.transaction((folder / DATABASE).absolute()) as db:
+        verify_source(folder, db)
+
+
+def verify_source(folder, db):
+    """Check selection and import hashes against one open snapshot."""
     fields = json.loads(
         (folder / MARKER).read_bytes(), object_pairs_hook=offline._unique_object
     )
     current = _hashes(dict(offline._read_source(folder)))
-    with sql.transaction((folder / DATABASE).absolute()) as db:
-        imported = dict(db.execute("SELECT name,sha256 FROM documents"))
+    imported = dict(db.execute("SELECT name,sha256 FROM documents"))
     if (
         not isinstance(fields, dict)
         or type(fields.get("version")) is not int
@@ -57,6 +61,14 @@ def _verify(folder):
         raise ReminderStorageError(
             "SQLite 启用标记、导入来源或保留的 JSON 已变化，请核对备份"
         )
+
+
+def publish_marker(folder, marker):
+    """Publish only after the restored database and frozen source have been checked."""
+    from .sqlite_backup import _write
+
+    _write(folder / MARKER, offline._encode(marker).encode())
+    _verify(folder)
 
 
 async def open_selected(folder):
@@ -88,10 +100,6 @@ async def activate(folder: Path, snapshot: Path, backup: Path):
             raise ReminderStorageError("首次切换只接受原始 JSON 快照，请核对导出结果")
         if raw != dict(offline._read_source(folder)):
             raise ReminderStorageError("切换期间 JSON 发生变化")
-        with (folder / MARKER).open("xb") as stream:
-            stream.write(offline._encode(marker).encode())
-            stream.flush()
-            os.fsync(stream.fileno())
-        _verify(folder)
+        publish_marker(folder, marker)
     finally:
         await db.close()

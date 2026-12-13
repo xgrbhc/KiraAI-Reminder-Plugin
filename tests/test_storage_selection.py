@@ -15,8 +15,8 @@ store = load_plugin_module("sqlite_store")
 offline = selection.offline
 
 
-@pytest.fixture
-def source(tmp_path):
+@pytest.fixture(name="source")
+def json_source(tmp_path):
     folder = tmp_path / "plugin_data"
     folder.mkdir()
     for name, data in zip(

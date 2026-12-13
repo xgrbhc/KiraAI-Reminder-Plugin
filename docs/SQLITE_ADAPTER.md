@@ -1,6 +1,6 @@
 # SQLite 适配器与回退验证
 
-2026-12-13 · KiraAI v3.5.0 · 已完成隔离演练和本机显式切换
+2026-12-14 · KiraAI v3.5.0 · 已完成本机显式切换和[独立备份恢复](#备份和回退)隔离演练
 
 **决定**　保留 JSON 默认存储。迁移后的实例使用独立 SQLite，支持[单层计划](AUTONOMY_AND_PLANS.md#隔离实例中的单层计划)和[对话工具](AUTONOMY_AND_PLANS.md#对话工具隔离验证)。没有双写或宿主库依赖。日常预计少于 100 条，优先验证可靠性和操作体验。
 
@@ -58,9 +58,34 @@ await copy.close()
 
 ## 备份和回退
 
-停写后从当前库导出。保留 `reminders.json`、`autonomous_state.json`、`delivery_state.json`、`plans.json` 和最后生成的 `manifest.json`。检查五个常规文件、版本、SHA-256、结构与计划成员归属。校验用于识别损坏，不能认证外部来源。缺少清单、仍在等待调度同步或校验失败时禁止回退。
+在插件根目录，使用装有插件依赖的 Python 3.12 环境运行 [reminder_backup.py](../reminder_backup.py)。这是独立管理工具，无需启动宿主。以下 PowerShell 示例假定插件位于 `data/plugins/` 下，`$work` 指向已创建、限制访问的本地备份目录。每个输出目录必须全新且在来源目录之外。建议每批单独命名。
 
-完整恢复用 `sqlite_backup.read_backup` 核对原始导出。暂停中的计划在 `plans.json` 中含 `paused: true`，成员标记与分组状态须一致。旧备份没有这一字段，按未暂停读取。
+```powershell
+$source = '../../plugin_data/reminder_plugin'
+$work = 'D:/Private/ReminderBackups'
+$stamp = Get-Date -Format yyyyMMdd-HHmmss
+$saved = Join-Path $work "backup-$stamp"
+python -B reminder_backup.py backup $source $saved
+if ($LASTEXITCODE -ne 0) { throw 'Backup failed' }
+python -B reminder_backup.py verify $saved
+if ($LASTEXITCODE -ne 0) { throw 'Verification failed' }
+# Optional recovery drill. Neither command switches the running plugin.
+python -B reminder_backup.py restore $saved (Join-Path $work "sqlite-$stamp")
+if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+python -B reminder_backup.py fallback $saved (Join-Path $work "json-$stamp")
+if ($LASTEXITCODE -ne 0) { throw 'Fallback failed' }
+```
+
+| 操作 | 核验与结果 |
+| --- | --- |
+| `backup` | 用只读事务核对启用标记、冻结原件、导入摘要、完整性和外键。若调度同步未完成则停止。取同一版本的三份文档和计划，释放读锁后写出、复读。允许在线快照，之后的写入不在其中 |
+| `verify` | 只读检查五个常规文件、版本、SHA-256、结构、任务编号、计划成员归属及暂停关联。不能认证外部来源，也不验证平台送达 |
+| `restore` | 新建 SQLite 库，重新读回全部数据与备份逐项比对。写入独立的冻结 JSON 基线并生成匹配的启用标记。库级写入版本从 0 开始，计划版本、成员、暂停原因与回执保留 |
+| `fallback` | 生成可用于同版本插件的三份 JSON。只在所有文档复读成功后解除启动保护。保留完整备份以便找回计划 |
+
+只保留完整的 `reminders.json`、`autonomous_state.json`、`delivery_state.json`、`plans.json` 和最后生成的 `manifest.json` 作为一组。旧计划无 `paused` 字段按未暂停处理。备份含明文身份和内容，不要提交到 Git，配置和宿主账号另行保管。命令只输出汇总，`plans` 统计来源计划，`plans_restored` 表示实际恢复数量。失败返回非零，保留现场，换新目录重试。不要直接启用备份目录或手动删除中断标记。
+
+**实际替换前** 先取得授权，停用插件并确认调度权释放。原库可读时再取停写后的最新快照。检查 `awaiting_llm` 和投递证据，未确认的请求可能已经发出。保留原数据目录，确认恢复来源和时间点后再切换整个准备好的目录。不要混用原库、旧标记和新基线。启用后核对任务、暂停原因、计划和下次调度，间隔任务按重启时间重新起算。核验失败时保持停用并保留两侧数据。
 
 **回退到同版本 JSON** 时使用 `sqlite_backup.read_json_fallback` 返回的三份文档，写入全新的隔离目录。计划暂停和已错过的标记转为手动暂停，便于逐项恢复，其他任务不受影响。原始备份不变。不要直接把带有计划暂停标记的原始提醒文档交给缺少计划入口的 JSON 实例。计划关系只随完整备份恢复到 SQLite。JSON 侧继续编辑后，重新关联旧计划需要核对变更，不能直接覆盖。配置、账号和宿主数据不在备份内。含自有回看的任务不可交给不识别该权限范围的旧插件。
 
@@ -69,6 +94,7 @@ await copy.close()
 | 优先级 | 结果和证据 |
 | --- | --- |
 | P0 | 本次隔离范围内未发现未解决的阻断性数据损坏。尚未验证真实断电 |
+| P1 | 2026-12-14 [独立恢复回归](../tests/test_reminder_backup.py)核验运行中快照与随后写入互不混用，暂停计划与单独暂停、正常下次时间、意图及回执往返一致。损坏备份、待同步、冲突编号、已有目标与写入中断均拒绝继续。现场只读核对完整性、外键和启用摘要，未切换或恢复运行库 |
 | P1 | 修复两个实例同时登记同一任务、启动中停用过早释放调度权、补偿失败后错误恢复写入、内部编号冲突和时钟回退后重建已确认任务 |
 | P2 | 修复补偿时改变计划成员顺序、会话顺序和自主状态空根。原始导出与回滚后的导出一致 |
 | P3 | 保留早期性能记录。验收以少量计划中的独立操作、重启和回退为主 |

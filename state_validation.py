@@ -11,6 +11,25 @@ class ScheduleRollbackError(RuntimeError):
     """The old data can be restored but live jobs still require a rebuild."""
 
 
+def validate_job_ids(data: dict) -> None:
+    """Match the scheduler's global namespace before enabling a restored store."""
+    from .config import (
+        AUTONOMOUS_DAILY_JOB_ID,
+        AUTONOMOUS_FOLLOWUP_JOB_ID,
+        AUTONOMOUS_RANDOM_JOB_ID,
+        AUTONOMOUS_RANDOM_PLAN_JOB_ID,
+    )
+
+    seen = {AUTONOMOUS_DAILY_JOB_ID, AUTONOMOUS_FOLLOWUP_JOB_ID, AUTONOMOUS_RANDOM_PLAN_JOB_ID}
+    for records in data.values():
+        for item in records:
+            key = item.get("job_id")
+            if (not isinstance(key, str) or not key or key in seen
+                    or key.startswith(AUTONOMOUS_RANDOM_JOB_ID + "_")):
+                raise ReminderStorageError("任务编号缺失、跨会话重复或与自主调度冲突，不能安全重建调度")
+            seen.add(key)
+
+
 def validate_records(data: dict, filename: str) -> None:
     """Keep legacy fields optional while protecting the session containers."""
     for sid, records in data.items():

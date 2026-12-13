@@ -22,10 +22,13 @@ DELIVERIES = "delivery_state.json"
 
 
 @contextmanager
-def transaction(path: Path, *, write=False):
+def transaction(path: Path, *, write=False, read_only=False):
     """Open only existing databases. Each connection belongs to one worker call."""
+    mode = "ro" if read_only else "rw"
     with (
-        closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=2)) as db,
+        closing(
+            sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=2)
+        ) as db,
         db,
     ):
         db.execute("PRAGMA foreign_keys=ON")
@@ -72,6 +75,11 @@ def create(path, snapshot, backup):
         documents, plans = _snapshot(snapshot)
     if backup is not None:
         documents, plans = sqlite_backup.read_backup(backup)
+    create_from_data(path, documents, plans)
+
+
+def create_from_data(path, documents, plans):
+    """Build from the same in-memory snapshot that passed validation."""
     # Reserve the name exclusively. Interrupted initialization stays at schema v0/v1.
     with path.open("xb"):
         pass

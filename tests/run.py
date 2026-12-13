@@ -30,7 +30,7 @@ MODULES = {
     "reminders": """reminder_service recurring_time list_overdue random_limits random_minutes
         job_consistency scheduler web_management""",
     "storage": """storage_fail_closed storage_migration storage_selection offline_store
-        sqlite_backup sqlite_store sqlite_ownership sqlite_capacity sqlite_integration""",
+        sqlite_backup reminder_backup sqlite_store sqlite_ownership sqlite_capacity sqlite_integration""",
     "core": QUICK
     + """confirmation identity_permissions message_sources reliability
         delivery job_consistency self_check_dispatch plan_scheduling plan_tools

@@ -1,6 +1,6 @@
 # KiraAI Reminder Plugin 开发交接
 
-2026-12-13 · 分支 `codex/review-232ce1a` · 本机 KiraAI v3.5.0 · 插件清单 2.5.0，新增功能未对外发布。
+2026-12-14 · 分支 `codex/review-232ce1a` · 本机 KiraAI v3.5.0 · 插件清单 2.5.0，新增功能未对外发布。
 
 ## 接手顺序
 
@@ -12,6 +12,6 @@
 
 - 本机已用 `6773a5d` [切换 SQLite](SQLITE_ADAPTER.md#正式切换)，已核对完整导出、管理接口和调度。该次授权已执行。其他实例默认 JSON。
 - 插件数据目录由 `ctx.get_plugin_data_dir()` 提供。当前写入 `reminders.sqlite3`。保留 `sqlite-active.json` 和冻结的三份原 JSON，启动会校验。勿在运行目录做演练或直接降级。
-- `migration-backups/20261213-232121/` 只记录切换时的快照。回退前需停写并从当前库完整导出。日常测试不操作运行实例，不改 KiraAI 核心。
+- `migration-backups/20261213-232121/` 只记录切换时的快照。[独立管理工具](SQLITE_ADAPTER.md#备份和回退)可在线只读导出，恢复只写新目录。实际替换前需停写并取得最新备份。日常测试不操作运行实例，不改 KiraAI 核心。
 - [AI 自有回看](SELF_CHECK.md)允许文字、沉默和再约。保留隐性需求识别，不增加机械确认。提示词、工具说明及缓存变动按需求第 5 节处理。
-- [单层计划](AUTONOMY_AND_PLANS.md)在 SQLite 实例可用。普通聊天只管理自己的计划，受信自主事件须另有工具授权。实际模型选择和自然送达仍待观察。
+- [单层计划](AUTONOMY_AND_PLANS.md)在 SQLite 实例可用。普通聊天只管理自己的计划，受信自主事件须另有工具授权。[现场私聊](MODEL_EVALUATION.md)已覆盖计划管理与意图跟进，自有回看及自然送达仍待观察。

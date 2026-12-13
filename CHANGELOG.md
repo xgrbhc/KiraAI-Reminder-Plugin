@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 新增[独立 SQLite 备份与恢复工具](docs/SQLITE_ADAPTER.md#备份和回退)。支持在线只读导出、备份校验、在新目录恢复带计划的 SQLite 库或生成同版本 JSON 回退副本。不会自动切换运行库。
+
 - 新增[分层回归入口](docs/TESTING.md)，合并重复测试组合，默认只显示摘要。精简[开发交接](docs/HANDOFF.md)，旧方案和发布记录移入[历史归档](docs/archive/README.md)。
 
 - 支持[停用插件后显式切换 SQLite](docs/SQLITE_ADAPTER.md#正式切换)，加载时校验启用标记、原 JSON 和导入来源。缺少数据库或标记时阻止不完整切换。新增只读副本演练、宿主停用重载和回退检查。已完成一台 KiraAI v3.5.0 实例的本地切换，默认安装仍使用 JSON。
