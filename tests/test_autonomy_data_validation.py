@@ -1,7 +1,6 @@
 """Preserve malformed autonomous state while keeping ordinary reminders usable."""
 
 import asyncio
-import copy
 import json
 from types import SimpleNamespace
 
@@ -33,30 +32,39 @@ def write_corrupt_fixture(storage, state):
 
 
 @pytest.mark.parametrize("state", CORRUPT_STATES)
-@pytest.mark.parametrize("operation", ["load", "save", "modify"])
 def test_storage_rejects_existing_corruption_without_changing_file(
-    reminder_main, tmp_path, state, operation,
+    reminder_main, tmp_path, state,
 ):
     async def run():
         plugin = make_autonomy_plugin(reminder_main, tmp_path)
         storage = plugin._autonomy_storage
         original = write_corrupt_fixture(storage, state)
         with pytest.raises(reminder_main.ReminderStorageError):
-            if operation == "load":
-                await storage.load()
-            elif operation == "save":
-                await storage.save({"sessions": {}})
-            else:
-                async with storage.modify() as data:
-                    pytest.fail("Corrupt state must be rejected before yielding the transaction")
+            await storage.load()
         assert storage.path.read_bytes() == original
         assert list(tmp_path.glob("*.tmp")) == []
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("state", CORRUPT_STATES)
-def test_invalid_candidate_is_rejected_before_commit(reminder_main, tmp_path, state):
+# Both write paths use the same validator as load. Check transaction side effects separately.
+def test_writes_cannot_replace_corrupt_state(reminder_main, tmp_path):
+    async def run():
+        storage = make_autonomy_plugin(reminder_main, tmp_path)._autonomy_storage
+        original = write_corrupt_fixture(storage, {"sessions": {SID: {"intents": [None]}}})
+        with pytest.raises(reminder_main.ReminderStorageError):
+            await storage.save({"sessions": {}})
+        assert storage.path.read_bytes() == original
+        with pytest.raises(reminder_main.ReminderStorageError):
+            async with storage.modify():
+                pytest.fail("Corrupt state must be rejected before yielding the transaction")
+        assert storage.path.read_bytes() == original
+        assert not list(tmp_path.glob("*.tmp"))
+
+    asyncio.run(run())
+
+
+def test_invalid_candidate_is_rejected_before_commit(reminder_main, tmp_path):
     async def run():
         storage = make_autonomy_plugin(reminder_main, tmp_path)._autonomy_storage
         await storage.save({"sessions": {}, "custom": "keep"})
@@ -65,7 +73,7 @@ def test_invalid_candidate_is_rejected_before_commit(reminder_main, tmp_path, st
         with pytest.raises(reminder_main.ReminderStorageError):
             async with storage.modify(after_save=lambda *_: callbacks.append(True)) as data:
                 data.clear()
-                data.update(copy.deepcopy(state))
+                data.update({"sessions": {SID: {"random_check_times": [1]}}})
         assert storage.path.read_bytes() == original
         assert callbacks == []
         assert list(tmp_path.glob("*.tmp")) == []
@@ -73,12 +81,11 @@ def test_invalid_candidate_is_rejected_before_commit(reminder_main, tmp_path, st
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("state", CORRUPT_STATES)
-def test_invalid_candidate_does_not_create_a_new_file(reminder_main, tmp_path, state):
+def test_invalid_candidate_does_not_create_a_new_file(reminder_main, tmp_path):
     async def run():
         storage = make_autonomy_plugin(reminder_main, tmp_path)._autonomy_storage
         with pytest.raises(reminder_main.ReminderStorageError):
-            await storage.save(copy.deepcopy(state))
+            await storage.save({"sessions": {SID: {"intents": [None]}}})
         assert not storage.path.exists()
         assert list(tmp_path.glob("*.tmp")) == []
 

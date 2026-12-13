@@ -9,13 +9,13 @@ import pickle
 from types import SimpleNamespace
 
 import pytest
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.chat.message_elements import Text
 from core.chat.message_utils import KiraIMMessage, KiraMessageBatchEvent, MessageChain
 from core.chat.session import Group, Session, User
 from core.prompt_manager import Prompt
 
+from _events import group_plugin as group_plugin
 from _loader import load_plugin_module
 
 sources_module = load_plugin_module("message_sources")
@@ -35,16 +35,6 @@ def batch(*messages, adapter="QQ", **kwargs):
         supported_elements=[], timestamp=1, adapter=SimpleNamespace(name=adapter),
         session=Session(adapter, "gm", "group-1"), messages=list(messages), **kwargs,
     )
-
-
-@pytest.fixture
-def plugin(reminder_main, monkeypatch, tmp_path):
-    monkeypatch.setattr(reminder_main, "get_data_path", lambda: tmp_path)
-    instance = reminder_main.ReminderPlugin(SimpleNamespace(), {
-        "group_create_policy": "all", "admin_users": ["QQ:alice"],
-    })
-    instance._scheduler = AsyncIOScheduler()
-    return instance
 
 
 def rows(plugin, event):

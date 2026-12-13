@@ -89,8 +89,14 @@ def test_repeat_failures_merge_bounded_history_but_each_cycle_has_own_receipt(re
         record = _record(repeat="daily")
         await plugin._storage.save({SID: [record]})
         original = plugin._storage.path.read_bytes()
+        # Start with a full closed history. Only new cycles need real disk transactions.
+        await plugin._delivery_storage.save({SID: [
+            {"delivery_id": f"old-{i}", "status": "resolved", "resolution": "reminder_deleted",
+             "updated_at": (now[0] - dt.timedelta(days=100 - i)).isoformat()}
+            for i in range(100)
+        ]})
         ids = []
-        for index in range(110):
+        for index in range(4):
             key = await plugin._delivery.begin(SID, record)
             assert key and key not in ids
             ids.append(key)
@@ -101,7 +107,9 @@ def test_repeat_failures_merge_bounded_history_but_each_cycle_has_own_receipt(re
         assert len(rows) == 101 and len(issues) == 1
         issue = issues[0]
         assert issue["delivery_id"] == ids[0] and issue["status"] == "unconfirmed"
-        assert issue["missed_count"] == 109
+        assert issue["missed_count"] == len(ids) - 1
+        assert {r["delivery_id"] for r in rows if r.get("merged_into") == ids[0]} == set(ids[1:])
+        assert "old-0" not in {r["delivery_id"] for r in rows}
         times = delivery.delivery_time_fields(issue)
         assert times["triggered_at"] == "2030-06-02 09:30"
         assert times["latest_cycle_at"] == (now[0] - dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M")

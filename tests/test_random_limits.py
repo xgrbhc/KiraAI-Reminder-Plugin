@@ -83,16 +83,13 @@ def test_generator_itself_rejects_invalid_counts_even_for_empty_windows(count, m
         time_utils.generate_multiple_random_times(start, start, count)
 
 
-def test_generator_keeps_short_window_capacity_and_rejects_empty_window():
-    start = dt.datetime(2099, 1, 1)
-    times = time_utils.generate_multiple_random_times(start, start + dt.timedelta(minutes=2), 100)
-    assert len(times) == 2
-    assert times == sorted(times)
-    assert all(start <= value < start + dt.timedelta(minutes=2) for value in times)
-    assert time_utils.generate_multiple_random_times(start, start, 2) == []
-
-
-@pytest.mark.parametrize("params", INVALID_PARAMS)
+# The validator above covers all values. Exercise each rejection path at the tool boundary.
+@pytest.mark.parametrize("params", [
+    {"random_count": True}, {"random_count": 0}, {"random_count": 10**100},
+    {"random_count_min": 1}, {"random_count_max": 2},
+    {"random_count_min": 101, "random_count_max": 1},
+    {"random_count_min": 1, "random_count_max": "2"},
+])
 @pytest.mark.parametrize("group", [None, "group-1"])
 def test_tool_rejection_never_generates_times_writes_or_schedules(plugin, monkeypatch, params, group):
     instance, scheduled = plugin

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from starlette.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 
 try:
     from core.plugin.registry import PluginComponents, _plugin_components
@@ -54,6 +54,10 @@ def test_manifest_requires_core_with_provider_failure_hook():
 
 
 def test_dashboard_assets_resolve_from_folder_page():
+    asyncio.run(_check_dashboard_assets())
+
+
+async def _check_dashboard_assets():
     web_dir = PLUGIN_DIR / "web"
     app = FastAPI()
     app.mount(
@@ -61,8 +65,8 @@ def test_dashboard_assets_resolve_from_folder_page():
         StaticFiles(directory=str(web_dir), html=True),
     )
 
-    with TestClient(app) as client:
-        page = client.get("/page/plugin/reminder_plugin/dashboard", follow_redirects=True)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        page = await client.get("/page/plugin/reminder_plugin/dashboard", follow_redirects=True)
         assert page.status_code == 200
         assert page.url.path.endswith("/dashboard/")
         assert re.search(r'<link rel="stylesheet" href="\./style.css\?v=[a-f0-9]{12}">', page.text)
@@ -70,8 +74,8 @@ def test_dashboard_assets_resolve_from_folder_page():
         assert "<style>" not in page.text
         assert "<script>" not in page.text
 
-        style = client.get(urljoin(str(page.url), "./style.css"))
-        script = client.get(urljoin(str(page.url), "./app.js"))
+        style = await client.get(urljoin(str(page.url), "./style.css"))
+        script = await client.get(urljoin(str(page.url), "./app.js"))
         assert style.status_code == 200
         assert script.status_code == 200
         assert "text/css" in style.headers["content-type"]
@@ -82,12 +86,12 @@ def test_dashboard_assets_resolve_from_folder_page():
         resources = re.findall(r'(?:src|href)="([^"]+)"', page.text)
         assert resources and all(resource.startswith("./") for resource in resources)
         for resource in resources:
-            asset = client.get(urljoin(str(page.url), resource))
+            asset = await client.get(urljoin(str(page.url), resource))
             assert asset.status_code == 200, resource
             assert asset.content, resource
             if resource.split("?")[0].endswith(".css"):
                 for font in re.findall(r'url\([\'"]?([^\)\'"\s]+)[\'"]?\)', asset.text):
-                    font_response = client.get(urljoin(str(asset.url), font))
+                    font_response = await client.get(urljoin(str(asset.url), font))
                     assert font_response.status_code == 200, font
                     assert font_response.content, font
                     # Windows MIME databases may serve fonts as binary streams.

@@ -1,12 +1,25 @@
-"""Real Kira event shapes for isolated confirmation tests."""
+"""Real KiraAI event shapes for isolated confirmation tests."""
 
 import time
 import uuid
 from types import SimpleNamespace
 
+import pytest
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+
 from core.chat.message_elements import Text
 from core.chat.message_utils import KiraIMMessage, KiraMessageBatchEvent, KiraMessageEvent, MessageChain
 from core.chat.session import User, Group, Session
+
+
+@pytest.fixture(name="plugin")
+def group_plugin(reminder_main, tmp_path):
+    ctx = SimpleNamespace(get_plugin_data_dir=lambda: tmp_path)
+    instance = reminder_main.ReminderPlugin(ctx, {
+        "group_create_policy": "all", "admin_users": ["QQ:alice"],
+    })
+    instance._scheduler = AsyncIOScheduler()
+    return instance
 
 
 def message(user="alice", text="请处理提醒", *, mentioned=True, group="group-1", bot="bot-1", **kwargs):

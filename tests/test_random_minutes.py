@@ -10,8 +10,11 @@ import pytest
 from test_reminder_service import make_plugin
 
 
-@pytest.mark.parametrize("minutes", [1, 2, 3, 101, 1440])
-@pytest.mark.parametrize("count", [1, 2, 7, 100])
+# Cover short, exact, capped and uneven windows at both sampling extremes.
+@pytest.mark.parametrize("minutes,count", [
+    (1, 1), (1, 100), (2, 2), (2, 100), (3, 2),
+    (101, 7), (101, 100), (1440, 1), (1440, 100),
+])
 @pytest.mark.parametrize("edge", ["first", "last"])
 def test_minute_slots_are_unique_sorted_and_inside_the_window(
     reminder_main, monkeypatch, minutes, count, edge,

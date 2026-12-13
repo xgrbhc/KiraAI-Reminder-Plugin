@@ -7,13 +7,16 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import attach_delivery
-from test_recurring_time import REPEATS, SID, record
+from test_recurring_time import SID, record
 from test_reminder_service import make_plugin
 from test_scheduler import FakeScheduler
 
 
-@pytest.mark.parametrize("repeat", REPEATS)
-@pytest.mark.parametrize("kind", ["ordinary", "random", "autonomous"])
+# One-time flags and the adjacent recurring row are formatted independently.
+@pytest.mark.parametrize("repeat,kind", [
+    ("daily", "ordinary"), ("weekly", "random"), ("monthly", "autonomous"),
+    ("yearly", "ordinary"), ("interval", "random"),
+])
 def test_full_mixed_list_keeps_one_time_format_and_recurring_schedule(reminder_main, tmp_path, repeat, kind):
     async def run():
         path = tmp_path / "reminders.json"

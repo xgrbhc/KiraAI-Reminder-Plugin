@@ -3,28 +3,17 @@
 import asyncio
 import json
 import pickle
-from types import SimpleNamespace
 
 import pytest
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from core.chat.message_elements import Reply, Text
 from core.chat.message_utils import MessageChain
 
 from _events import batch, message, observe
+from _events import group_plugin as group_plugin
 from _loader import load_plugin_module
 
 confirmation = load_plugin_module("confirmation")
-
-
-@pytest.fixture
-def plugin(reminder_main, tmp_path, monkeypatch):
-    monkeypatch.setattr(reminder_main, "get_data_path", lambda: tmp_path)
-    instance = reminder_main.ReminderPlugin(SimpleNamespace(), {
-        "group_create_policy": "all", "admin_users": ["QQ:alice"],
-    })
-    instance._scheduler = AsyncIOScheduler()
-    return instance
 
 
 async def create(plugin, *, important=False, user="alice", group="group-1"):
