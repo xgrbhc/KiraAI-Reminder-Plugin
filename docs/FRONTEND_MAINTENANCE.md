@@ -37,14 +37,13 @@
 
 计划视图的逻辑独立放在 `web/plans.js`，在 `app.js` 之前加载，共 8 个带指纹的直接资源。样式在 `web/style.css`，中英文文本在 `web/i18n.js`。仅服务端返回 `plans_enabled` 时显示切换按钮。时间列表筛选独立保留。
 
-使用带宿主依赖、pytest 和 Playwright 的隔离 Python 环境执行 `python -m pytest tests/browser_plans.py -q`。可用 `REMINDER_TEST_CHROMIUM` 指定已安装的 Chromium 可执行文件。该可选用例在临时目录运行真实调度器和 SQLite，通过测试桥接调用插件 API 方法，覆盖中文桌面和英文手机宽度。宿主路由与匿名访问另用 `python tests/host_smoke.py` 检查。浏览器测试不使用真实账号，不启动外部服务。
+按[分层回归](TESTING.md)运行 `web` 和 `browser`。浏览器覆盖中文桌面和英文手机宽度，使用临时 SQLite 和隔离调度器。宿主路由与匿名访问另用 `host` 检查。
 
 资源文件存在、样式类已生成、测试通过，**不等于最终样式一定正确**。修改资源引入方式、加载顺序或通用面板规则后，至少检查上面几类实际显示效果，包含卡片悬停和键盘焦点；不需要完整遍历全部功能。
 
 在插件目录运行：
 
 ```bash
-node --test tests/test_dashboard.js tests/test_local_assets.js
 python tests/dashboard_server.py --port 0
 ```
 
@@ -52,9 +51,9 @@ python tests/dashboard_server.py --port 0
 
 不要只凭代码判断；用浏览器读取最终样式或对照截图。检查后停止测试服务器。真实部署按原方式重载／重启，再刷新检查；Ctrl+F5 不保证所有旧资源缓存已失效，不能把它作为发布一致性的保证。
 
-2026-10-13 已确认一次缓存相关白屏：有投递问题时出现 deliveryTimes 缺失，禁用缓存刷新后恢复。v2.5.0 已为 7 个直接资源引用加入构建期内容指纹，并验证文件哈希及静态路由可访问性。历史方案见 [前端资源缓存与发布一致性方案](FRONTEND_CACHE_VERSIONING_PLAN.md)；旧 HTML 与忽略查询参数的代理缓存仍须单独排查，不能宣称已消除所有缓存问题。
+2026-10-13 已确认一次缓存相关白屏：有投递问题时出现 deliveryTimes 缺失，禁用缓存刷新后恢复。v2.5.0 已为 7 个直接资源引用加入构建期内容指纹，并验证文件哈希及静态路由可访问性。历史方案见 [前端资源缓存与发布一致性方案](archive/FRONTEND_CACHE_VERSIONING_PLAN.md)；旧 HTML 与忽略查询参数的代理缓存仍须单独排查，不能宣称已消除所有缓存问题。
 
-事故及修复记录见 [前端检查记录](FRONTEND_REVIEW.md)；资源版本和许可见 [本地资源说明](../web/THIRD_PARTY_NOTICES.md)。
+事故及修复记录见 [前端检查记录](archive/FRONTEND_REVIEW.md)；资源版本和许可见 [本地资源说明](../web/THIRD_PARTY_NOTICES.md)。
 
 ## 窄屏与长内容检查
 
@@ -62,7 +61,7 @@ python tests/dashboard_server.py --port 0
 
 布局修改须同时检查窄 iframe 和长名称／URL／分类／动作，不仅检查普通短文字。允许文本区收缩并换行，不能靠 `overflow-x-hidden` 隐藏超出页面的按钮或内容；操作按钮及状态标记仍须可见。实际 iframe 宽度决定响应式断点，外层窗口宽度不等于插件可用宽度。
 
-本次布局修复及验证见 [窄屏与长内容适配方案](RESPONSIVE_LAYOUT_PLAN.md)。长字符串使用局部 `.content-wrap`，Flex 文本区同时保留 `min-w-0`；不要删掉元数据的可收缩文本包裹，也不要让操作区收缩。短文字测试通过不能代替长内容检查。
+本次布局修复及验证见 [窄屏与长内容适配方案](archive/RESPONSIVE_LAYOUT_PLAN.md)。长字符串使用局部 `.content-wrap`，Flex 文本区同时保留 `min-w-0`；不要删掉元数据的可收缩文本包裹，也不要让操作区收缩。短文字测试通过不能代替长内容检查。
 
 重复提醒的日期区域须分别显示“开始”和“下次”；下次缺失显示后端状态，不能退回到 `task.time`。仅在查询／扫描等已有刷新时更新。隔离服务器支持 `?recurring=1&sid=Test%3Adm%3Aalice`，加入 `&locale=en` 可检查本次新增英文标签；确认窄 iframe 下时间行可换行、按钮不被挤出。此次复用已有样式类，无需重构建；以后若新增类，仍按上述构建规则执行。
 
@@ -74,7 +73,7 @@ python tests/dashboard_server.py --port 0
 
 重复任务合并的 `latest_due_at` 单独显示为“最近周期触发”；它不表示又投递了一次，也不能覆盖原投递的触发时间。不改写数据或进行浏览器时区换算。中英文标签须同步。此修复复用已有样式类，不需要重构建本地资源。
 
-隔离服务器支持 `?sid=Test%3Adm%3Aalice&delivery_times=1`，可再加 `&locale=en`；仅使用虚构任务，检查正常记录、旧补建和合并周期记录。实施与模型可见文本的确认边界见 [投递时间显示修复方案](DELIVERY_TIME_DISPLAY_PLAN.md)。
+隔离服务器支持 `?sid=Test%3Adm%3Aalice&delivery_times=1`，可再加 `&locale=en`；仅使用虚构任务，检查正常记录、旧补建和合并周期记录。实施与模型可见文本的确认边界见 [投递时间显示修复方案](archive/DELIVERY_TIME_DISPLAY_PLAN.md)。
 
 ## 投递记录与原待办分开处理
 

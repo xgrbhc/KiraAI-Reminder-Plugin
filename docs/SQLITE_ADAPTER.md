@@ -75,7 +75,7 @@ await copy.close()
 
 独立子进程在提交后、调度同步前以 `os._exit(73)` 退出，另一个实例从现有数据库恢复。[独占测试](../tests/test_sqlite_ownership.py)另行覆盖两个插件竞争、迁移失败或取消、停用与启动重叠、跨进程竞争与持有进程退出后接管。
 
-[容量测试](../tests/test_sqlite_capacity.py)用临时连接的 `max_page_count` 在第三份文档写入时触发 SQLite 的 `SQLITE_FULL`，前两份文档和版本一起回滚，调度回调未执行，解除限制后重试成功。备份中途注入 `ENOSPC`，不完整目录拒绝恢复或覆盖，换新目录重试成功。未占满实际磁盘，也未进行物理断电。实际切换前还需明确停机和回退路径。
+[容量测试](../tests/test_sqlite_capacity.py)用临时连接的 `max_page_count` 在第三份文档写入时触发 SQLite 的 `SQLITE_FULL`，前两份文档和版本一起回滚，调度回调未执行，解除限制后重试成功。备份中途注入 `ENOSPC`，不完整目录拒绝恢复或覆盖，换新目录重试成功。未占满实际磁盘，也未进行物理断电。停写与回退要求见[正式切换](#正式切换)。
 
 ## 性能记录
 
@@ -89,8 +89,4 @@ await copy.close()
 
 测量未含调度回调、模型、平台和真实计划数据。上表是旧版基线。自 `7829a1e` 起，单会话内编号及顺序未变的常规编辑只更新变化的记录，归属变化会检查该会话的计划关系。启动、备份仍全量核验。脚本的 lag 列只测第一个已就绪回调的延迟。以上数字不能用作实际系统切换阈值或端到端延迟承诺。
 
-在配置好宿主依赖和 PYTHONPATH 的隔离插件副本中复现。
-
-```powershell
-python -m pytest tests/test_sqlite_backup.py tests/test_sqlite_store.py tests/test_sqlite_integration.py tests/test_sqlite_capacity.py tests/test_sqlite_ownership.py tests/test_plan_preview.py tests/test_plan_service.py tests/test_plan_view.py tests/test_plan_scheduling.py -q
-```
+[隔离回归](TESTING.md)可分别运行 `python tests/run.py storage` 和 `python tests/run.py plans`。这两组测试不运行大批量基准。

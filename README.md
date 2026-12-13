@@ -8,7 +8,7 @@
 
 ![Version](https://img.shields.io/badge/version-v2.5.0-blue.svg)
 
-版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从 [本地接手指南](docs/HANDOFF.md) 和 [v3.5.0 独立复核与下一版计划](docs/REVIEW_2026-12-12_V350.md) 开始。
+版本变更与升级说明见 [更新记录](CHANGELOG.md)。继续开发请从[开发交接](docs/HANDOFF.md)开始。
 
 默认安装继续使用 JSON，更新不会自动迁移。显式完成[独立 SQLite 切换](docs/SQLITE_ADAPTER.md#正式切换)后，管理页可在时间列表和[长期计划](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)之间切换，符合权限的会话可使用[计划对话工具](docs/AUTONOMY_AND_PLANS.md#对话工具隔离验证)。原有提醒不会自动归组。
 
@@ -17,7 +17,7 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green.svg)](LICENSE)
 ![KiraAI](https://img.shields.io/badge/KiraAI-Plugin-orange.svg)
 
-[特性](#-核心特性) • [安装](#-安装与配置) • [指令](#-人类直连快捷指令) • [AI 工具](#-大模型-llm-自动接管) • [开发](#-参与贡献)
+[特性](#-核心特性) • [安装](#-安装与配置) • [指令](#-人类直连快捷指令-无需-ai-思考) • [AI 工具](#-大模型-llm-自动接管-function-calling) • [开发](#-参与贡献)
 
 </div>
 
@@ -148,23 +148,23 @@ Mode changes preserve saved tool selections and schedules. `trusted_admin` autom
 
 默认使用说明见 [已确认改稿第 2.4 节](docs/PROMPT_CHANGE_PROPOSAL.md)，v2.5.0 补充真实用户私聊下的确认方式。维护者更新默认文案时须保留 `prompt_settings.py` 中的旧默认摘要，并登记新版本摘要，以便后续升级仍可识别。
 
-新建随机提醒的有效次数须为 1~100 的整数，随机区间须同时提供两端；省略次数仍默认 1 次，有效固定次数优先于区间。无效或超限请求整批拒绝，普通提醒及既有任务恢复不受影响。本限制是单次批量保护，不是用户／会话总配额；边界见 [随机提醒数量保护方案](docs/RANDOM_REMINDER_LIMIT_PLAN.md)。
+新建随机提醒的有效次数须为 1~100 的整数，随机区间须同时提供两端；省略次数仍默认 1 次，有效固定次数优先于区间。无效或超限请求整批拒绝，普通提醒及既有任务恢复不受影响。本限制是单次批量保护，不是用户／会话总配额；边界见 [随机提醒数量保护方案](docs/archive/RANDOM_REMINDER_LIMIT_PLAN.md)。
 
 随机时间按分钟分段生成，同一新建批次不重复占用同一分钟；包含开始时间、不包含结束时间。窗口不足时仍自动减少实际次数，过去时间仍会过滤；已有记录和不同批次不强制去重。
 
-每日／每周／每月／每年的 `time` 是开始时间与周期锚点，不会提前触发，也不在执行后改写。查询和页面对重复提醒区分“开始”和实际登记的“下次”；暂停、未调度或调度不可用时显示状态，不用旧日期代替下次计划。下次时间不代表投递成功，需查询／扫描刷新；不新增自动轮询。每月 31 日与闰日保持日历跳过规则，间隔恢复节奏不变。旧记录填写的未来开始日期也会生效；见 [重复日期方案](docs/RECURRING_TIME_PLAN.md)。
+每日／每周／每月／每年的 `time` 是开始时间与周期锚点，不会提前触发，也不在执行后改写。查询和页面对重复提醒区分“开始”和实际登记的“下次”；暂停、未调度或调度不可用时显示状态，不用旧日期代替下次计划。下次时间不代表投递成功，需查询／扫描刷新；不新增自动轮询。每月 31 日与闰日保持日历跳过规则，间隔恢复节奏不变。旧记录填写的未来开始日期也会生效；见 [重复日期方案](docs/archive/RECURRING_TIME_PLAN.md)。
 
-自主状态缺少旧字段时仍使用默认值，但已存在的会话、意图列表或随机时间列表结构损坏时，会保留原文件并报错，不自动清空。启动时仅跳过自主循环调度，普通提醒仍可运行；修正文件后重载恢复。适用范围及测试记录见 [随机时间与自主数据修复方案](docs/RANDOM_AND_AUTONOMY_DATA_PLAN.md)。
+自主状态缺少旧字段时仍使用默认值，但已存在的会话、意图列表或随机时间列表结构损坏时，会保留原文件并报错，不自动清空。启动时仅跳过自主循环调度，普通提醒仍可运行；修正文件后重载恢复。适用范围及测试记录见 [随机时间与自主数据修复方案](docs/archive/RANDOM_AND_AUTONOMY_DATA_PLAN.md)。
 
-插件自身的旧高级配置迁移会先校验原配置，在 `data/config/plugins/` 保留首次 `reminder_plugin.pre-advanced-config.backup.json`，再用原子替换落盘；不可读或损坏时不覆盖，保存失败保留原文件并警告。已有自定义提示词、字段优先级不改；无迁移不生成备份。此保护不覆盖主项目默认项填充及 WebUI 保存路径，详见 [配置迁移保护方案](docs/CONFIG_MIGRATION_SAFETY_PLAN.md)。
+插件自身的旧高级配置迁移会先校验原配置，在 `data/config/plugins/` 保留首次 `reminder_plugin.pre-advanced-config.backup.json`，再用原子替换落盘；不可读或损坏时不覆盖，保存失败保留原文件并警告。已有自定义提示词、字段优先级不改；无迁移不生成备份。此保护不覆盖主项目默认项填充及 WebUI 保存路径，详见 [配置迁移保护方案](docs/archive/CONFIG_MIGRATION_SAFETY_PLAN.md)。
 
-未确认投递摘要只在本轮最新用户输入末尾提供，不进入静态系统提示词或保存的用户消息历史；最多 5 条，内容使用有界 JSON 数据表示。正常 Tool 结果仍会进入会话历史，不承诺零 Token 成本或固定缓存命中率。实施及验证边界见 [缓存与提示词检查](docs/CACHE_PROMPT_REVIEW.md)。
+未确认投递摘要只在本轮最新用户输入末尾提供，不进入静态系统提示词或保存的用户消息历史；最多 5 条，内容使用有界 JSON 数据表示。正常 Tool 结果仍会进入会话历史，不承诺零 Token 成本或固定缓存命中率。实施及验证边界见 [缓存与提示词检查](docs/archive/CACHE_PROMPT_REVIEW.md)。
 
 升级到 v2.2.0 时，旧提醒会幂等迁移到 identity schema v2。首次迁移前会在插件数据目录生成 `reminders.pre-v2.2.backup.json`；无法恢复所有者的群聊旧记录仅管理员可见和管理。
 
 当前身份隔离改进使用 identity schema v3：用户身份按“适配器名称＋用户 ID”区分，同号不自动合并，适配器名称区分大小写且须与会话 ID 前缀一致。旧提醒和投递记录中的提醒快照会在加载时同步迁移，保留原有所有者、内容和调度信息。首次迁移前分别生成 `reminders.pre-identity-v3.backup.json` 和 `delivery_state.pre-identity-v3.backup.json`（对应文件有待迁移记录时）；旧备份不覆盖。自动绑定旧权限时，配置目录会生成 `reminder_plugin.pre-adapter-acl.backup.json`。
 
-迁移任一文件失败会停止插件初始化，不启动调度器；修复读取或写入问题后重新加载可幂等完成迁移。本轮不修改主项目或运行时 LLM 缓存；按需来源 Tool 与轻量待确认请求已实现。完整边界及后续验收见 `docs/GROUP_IDENTITY_PLAN.md`、`docs/CONFIRMATION_PLAN.md`。
+迁移任一文件失败会停止插件初始化，不启动调度器；修复读取或写入问题后重新加载可幂等完成迁移。本轮不修改主项目或运行时 LLM 缓存；按需来源 Tool 与轻量待确认请求已实现。历史设计见[群聊来源](docs/archive/GROUP_IDENTITY_PLAN.md)和[轻量确认](docs/archive/CONFIRMATION_PLAN.md)。
 
 多人或不同来源上下文合批时，LLM 可按需调用 `list_message_sources` 获取临时来源标记，再通过 `set_reminder(source_ref=...)` 为对应用户创建无 `action` 的普通个人提醒。标记只对当前批次有效，不授予权限；查询只读当前消息，不改写历史。单一用户且相同来源上下文仍可直接创建。
 
@@ -194,7 +194,7 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 
 忽略此次投递问题和删除提醒使用页面内确认框，兼容主 WebUI 的 iframe 沙箱。投递区不再提供重试入口。删除重要提醒仍须完成后端令牌确认；忽略投递记录不删除原重要提醒。提交时禁用重复操作；切换会话后清空旧列表，须重新加载后才能操作。读取失败不会被当作“没有提醒”；提交结果不明时需先刷新核对，不自动重复提交。
 
-前端检查记录与剩余改进项见 [前端检查记录](docs/FRONTEND_REVIEW.md)。新增提示文案的中英文在插件内维护，不修改主项目翻译文件。
+前端检查记录与剩余改进项见 [前端检查记录](docs/archive/FRONTEND_REVIEW.md)。新增提示文案的中英文在插件内维护，不修改主项目翻译文件。
 
 前端维护须保留“通用面板样式在前、Tailwind 工具类在后”的加载顺序；修改后检查彩色侧边线、圆形按钮、悬停、阴影和键盘焦点，不能只确认资源存在。简明规则及隔离样式检查页见 [前端维护注意事项](docs/FRONTEND_MAINTENANCE.md)。
 
@@ -263,18 +263,9 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 
 ## 🤝 参与贡献
 
-在插件目录执行回归测试。Python 环境需安装 KiraAI 和插件的依赖，以及 pytest。当前完整套件在 KiraAI v3.5.0 验证，支持与 `KiraAI/` 并列检出或安装在宿主的 `data/plugins/` 下。若使用其他宿主路径，设置 `PYTHONPATH` 指向项目根目录。
+在插件目录运行 `python tests/run.py` 做快速检查，修改计划可选 `python tests/run.py plans`，发布前用 `python tests/run.py full`。依赖、专项范围和故障排查见[分层回归](docs/TESTING.md)。
 
-```bash
-python -m pytest tests/ -q
-python -m pytest tests/audit_probes.py -q
-node --test tests/test_dashboard.js
-node --test tests/test_local_assets.js
-```
-
-单独的宿主冒烟脚本在临时目录加载插件，检查配置重载、代码重载、匿名接口鉴权、离线通知与停用。并列检出时可执行 `PYTHONPATH=../KiraAI python tests/host_smoke.py`。测试最低版时切换到对应版本的依赖和源码路径。
-
-前端测试使用 Node 内置测试框架，无需安装 npm 依赖。可用 `python tests/dashboard_server.py --port 0` 启动隔离浏览器测试页面；它只在本机监听，使用内存测试数据和模拟接口，不连接 Kira 或 LLM。按 Ctrl+C 停止测试服务器。
+管理页调试可用 `python tests/dashboard_server.py --port 0`。它只在本机监听，使用内存测试数据和模拟接口，不连接 KiraAI 或 LLM。按 Ctrl+C 停止测试服务器。
 
 仅开发者在修改 Tailwind 样式类或前端依赖时，需要 Node.js 18+，在 `web/` 目录执行：
 

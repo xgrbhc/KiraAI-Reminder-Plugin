@@ -124,4 +124,4 @@ Vite 等完整构建工具可生成带内容哈希的文件名，并在部署期
 - [MDN：Cache Busting](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching#cache_busting)：资源版本或内容哈希进入 URL，内容改变时改变地址。
 - [MDN：Main resources](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching#main_resources)：HTML 入口及时更新与私有响应的缓存边界。
 - [Vite：Building for Production](https://vite.dev/guide/build.html)：完整构建与带哈希资源的部署方式，仅作后续方案参考，不表示本轮引入 Vite。
-- [前端维护注意事项](FRONTEND_MAINTENANCE.md)、[本地资源说明](../web/THIRD_PARTY_NOTICES.md)。
+- [前端维护注意事项](../FRONTEND_MAINTENANCE.md)、[本地资源说明](../../web/THIRD_PARTY_NOTICES.md)。

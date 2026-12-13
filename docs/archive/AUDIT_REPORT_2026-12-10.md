@@ -1,6 +1,6 @@
 # Reminder Plugin v2.5.0 全量审查（2026-12-10）
 
-> 本文记录 2026-12-10 修复前的情况。后续处理和回归结果见 [12 月 12 日复查报告](REVIEW_2026-12-12.md)。
+> 本文记录 2026-12-10 修复前的情况。后续处理和回归结果见 [12 月 12 日复查报告](../REVIEW_2026-12-12.md)。
 
 ## 结论
 
@@ -8,18 +8,18 @@ Reminder 已经能作为 KiraAI 的会话待办、定时唤醒和自主跟进工
 
 建议下一版优先处理调度和投递正确性。重要提醒可以先增加「直接发原文」模式，保留现有 LLM 提醒用于需要上下文、自然表达或后续处理的任务。先把自主模式的撤销、暂停和状态一致性补齐，再扩展自主操作范围。
 
-审查基线为 Reminder `v2.5.0`（`1725b40`）、KiraAI `v3.4.2`（`06545ae`），并在最低声明版本 `v2.24.2`（`7764b55`）做了加载冒烟。需求以当前 README、v2.5.0 发布说明和仍有效的需求条目为准。[README](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/README.md#L26) [发布说明](RELEASE_NOTES_v2.5.0.md) [需求记录](REQUIREMENTS.md) [兼容声明](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/manifest.json#L9)
+审查基线为 Reminder `v2.5.0`（`1725b40`）、KiraAI `v3.4.2`（`06545ae`），并在最低声明版本 `v2.24.2`（`7764b55`）做了加载冒烟。需求以当前 README、v2.5.0 发布说明和仍有效的需求条目为准。[README](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/README.md#L26) [发布说明](RELEASE_NOTES_v2.5.0.md) [需求记录](../REQUIREMENTS.md) [兼容声明](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/manifest.json#L9)
 
 ## 现有功能与效果
 
 | 场景 | 交付判断 | 证据与边界 |
 | --- | --- | --- |
-| 单次、日周月年、间隔提醒 | 基本可用 | 定时规则和首次日期有回归覆盖。停机后过期单次保留供盘点。改期竞态、过期记录重新入队和时区问题见下文。 [调度器](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/scheduler.py#L111) [重复规则测试](../tests/test_recurring_time.py) |
-| 随机提醒与批次编辑 | 基本可用 | 分段抽样保证同一批次的分钟不重复。新建次数上限为 100，修改批次内容保留原抽样时间。月末 31 日和闰日沿用现有日历边界。 [随机时间](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/time_utils.py#L21) [批次修改](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/reminder_service.py#L452) [随机上限测试](../tests/test_random_limits.py) |
-| 私聊、群聊快捷指令与 LLM 工具 | 基本可用 | 快捷管理绕过模型。普通消息按适配器和用户归属鉴权，多人批次支持来源选择及后续确认。序号命令存在目标漂移。用户口语能否稳定创建正确时间及操作，仍需用实际模型验收。 [快捷指令](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/main.py#L983) [权限](../permissions.py) [确认入口](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/confirmation_routes.py#L39) |
+| 单次、日周月年、间隔提醒 | 基本可用 | 定时规则和首次日期有回归覆盖。停机后过期单次保留供盘点。改期竞态、过期记录重新入队和时区问题见下文。 [调度器](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/scheduler.py#L111) [重复规则测试](../../tests/test_recurring_time.py) |
+| 随机提醒与批次编辑 | 基本可用 | 分段抽样保证同一批次的分钟不重复。新建次数上限为 100，修改批次内容保留原抽样时间。月末 31 日和闰日沿用现有日历边界。 [随机时间](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/time_utils.py#L21) [批次修改](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/reminder_service.py#L452) [随机上限测试](../../tests/test_random_limits.py) |
+| 私聊、群聊快捷指令与 LLM 工具 | 基本可用 | 快捷管理绕过模型。普通消息按适配器和用户归属鉴权，多人批次支持来源选择及后续确认。序号命令存在目标漂移。用户口语能否稳定创建正确时间及操作，仍需用实际模型验收。 [快捷指令](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/main.py#L983) [权限](../../permissions.py) [确认入口](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/confirmation_routes.py#L39) |
 | 提醒投递与恢复 | 支持模型接收级回执 | 首选模型异常、备用模型成功及保留未确认记录均有证据。平台发送结果、实际用户可见性、自动动作结果目前缺少对应回执。 [投递回执](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/main.py#L267) [恢复说明](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/README.md#L233) |
-| 每日复盘、随机检查、意图跟进 | 有可运行入口，控制链路存在缺口 | 定时注册、状态校验及若干并发恢复行为有测试。自主关停、已有意图暂停和跨文件排程提交有问题。可见输出策略当前通过提示词引导，实际静默频率依赖模型。 [自主调度](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/autonomy.py#L181) [提示词](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/autonomy.py#L249) [并发测试](../tests/test_autonomy_consistency.py) |
-| WebUI 看板 | 主体可用 | 两个宿主版本都注册了后台页面和认证 API。已有编辑冲突和随机批次验证，部分操作的返回状态与实际结果可能不一致。 [Web 页面与 API](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/main.py#L547) [编辑接口](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/web_management.py#L65) [前端回归](../tests/test_dashboard.js) |
+| 每日复盘、随机检查、意图跟进 | 有可运行入口，控制链路存在缺口 | 定时注册、状态校验及若干并发恢复行为有测试。自主关停、已有意图暂停和跨文件排程提交有问题。可见输出策略当前通过提示词引导，实际静默频率依赖模型。 [自主调度](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/autonomy.py#L181) [提示词](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/autonomy.py#L249) [并发测试](../../tests/test_autonomy_consistency.py) |
+| WebUI 看板 | 主体可用 | 两个宿主版本都注册了后台页面和认证 API。已有编辑冲突和随机批次验证，部分操作的返回状态与实际结果可能不一致。 [Web 页面与 API](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/main.py#L547) [编辑接口](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/web_management.py#L65) [前端回归](../../tests/test_dashboard.js) |
 | KiraAI 生命周期与兼容 | 已通过两版加载冒烟 | 真实宿主加载器注册 19 个工具、7 个钩子、6 条 API 和 1 个看板，两版匿名会话列表请求均返回 401，终止后调度停止。当前版本的三个测试仍需更新宿主接口。 [兼容声明](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/manifest.json#L9) [测试入口](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/tests/conftest.py#L12) |
 
 ## 已复现的问题
@@ -87,7 +87,7 @@ Reminder 已经能作为 KiraAI 的会话待办、定时唤醒和自主跟进工
 ## 验证记录
 
 - Python 功能回归在 `v3.4.2` 上为 **785 通过、3 失败、325 条警告**。失败是两个交付测试使用旧 `AgentExecutionContext / AgentExecutor`，以及一个工具策略测试使用旧 `FuncToolManager` 配置和执行方法。用当前宿主接口单独复核，确认全部模型抛异常时保留、正常回退时确认、屏蔽的无害模拟工具持续拦截并且允许的模拟工具可执行。原始套件仍保留 3 个失败。 [交付用例](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/tests/test_delivery.py#L92) [工具用例](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/1725b4082f796da6e25d4813ff52d6a02edba901/tests/test_tool_policy_audit.py#L110)
-- 仓库中独立于默认发现规则的 `tests/audit_probes.py` 为 **9 通过**。此前关于普通任务写失败回滚、并发新增意图、无效意图更新、随机分钟碰撞、起始时间和自主状态损坏的检查仍通过。 [既有审查回归](../tests/audit_probes.py) [既有报告](AUDIT_REPORT_2026-10-04.md)
+- 仓库中独立于默认发现规则的 `tests/audit_probes.py` 为 **9 通过**。此前关于普通任务写失败回滚、并发新增意图、无效意图更新、随机分钟碰撞、起始时间和自主状态损坏的检查仍通过。 [既有审查回归](../../tests/audit_probes.py) [既有报告](AUDIT_REPORT_2026-10-04.md)
 - Node.js 的 `tests/test_dashboard.js` 和 `tests/test_local_assets.js` 两个测试文件通过，`node web/version-assets.cjs --check` 通过。
 - 两个宿主版本分别以各自声明依赖装入隔离环境，通过真实插件管理器的启动、工具和页面注册、匿名认证及终止检查。工具注册出口为测试桩。主要版本使用 Python 3.12.16、APScheduler 3.11.3、pytest 9.2.0、Node.js 24.22.2。
 - 本报告的新增行为复核使用临时文件、真实 APScheduler 或宿主 Agent 加模拟出口。改期、撤权、错误响应、过期调度注册、跨文件失败、快捷误删和部分 Web 返回值均有隔离证据。实际 QQ、Telegram、其他平台账号、真实模型自然语言效果以及手机端浏览器均未联调。最低宿主版本做了冒烟，完整 Python 套件运行在 `v3.4.2`。

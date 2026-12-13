@@ -2,7 +2,7 @@
 
 2026-12-12 · 本机 KiraAI `28c5832`（`core/config/default.py`）· 插件 `53963a1` · 静态源码核对。下文 `core/` 路径相对宿主根目录。未启动宿主、读取运行数据或验证真实平台送达。
 
-核对了 [开发指南](kiraai-agent-guide-2026-12-10.md) 第 17 节、[v3.4.2 能力清单](kiraai-plugin-capabilities-v3.4.2.md) 与 [12 月 10 日审查](AUDIT_REPORT_2026-12-10.md)。后者记录修复前状态，缺陷处理见 [12 月 12 日复查](REVIEW_2026-12-12.md) 和 [v3.5.0 复核](REVIEW_2026-12-12_V350.md)。产品取舍以 [需求第 8 节](REQUIREMENTS.md#8-2026-12-12-已确认的产品方向) 为准。
+核对了 [开发指南](kiraai-agent-guide-2026-12-10.md) 第 17 节、[v3.4.2 能力清单](kiraai-plugin-capabilities-v3.4.2.md) 与 [12 月 10 日审查](archive/AUDIT_REPORT_2026-12-10.md)。后者记录修复前状态，缺陷处理见 [12 月 12 日复查](REVIEW_2026-12-12.md) 和 [v3.5.0 复核](REVIEW_2026-12-12_V350.md)。产品取舍以 [需求第 8 节](REQUIREMENTS.md#8-2026-12-12-已确认的产品方向) 为准。
 
 ## 到期事件与权限
 
