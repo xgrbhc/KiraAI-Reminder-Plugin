@@ -2,11 +2,11 @@
 
 2026-12-12 · [需求 1A–12A](REQUIREMENTS.md#8-2026-12-12-已确认的产品方向) · [轻量计划场景](AUTONOMY_AND_PLANS.md#长期计划提案)
 
-2026-12-13 更新。[AI 自有回看](SELF_CHECK.md)、[SQLite 独占接管与故障恢复](SQLITE_ADAPTER.md)和[单层计划服务](AUTONOMY_AND_PLANS.md#隔离实例中的单层计划)已完成本地隔离验证。尚未启用线上迁移，计划没有公开入口。按[使用规模](REQUIREMENTS.md#10-使用规模与验收重心2026-12-13)优先覆盖少于 100 条的场景，暂缓大批量压测和分页。
+2026-12-13 更新。[AI 自有回看](SELF_CHECK.md)、[SQLite 独占接管与故障恢复](SQLITE_ADAPTER.md)和[单层计划服务](AUTONOMY_AND_PLANS.md#隔离实例中的单层计划)已完成本地隔离验证。本机已完成授权切换，其他实例不会自动迁移。按[使用规模](REQUIREMENTS.md#10-使用规模与验收重心2026-12-13)优先覆盖少于 100 条的场景，暂缓大批量压测和分页。
 
 “答辩准备”已覆盖[最近安排、单项改期、整组暂停和恢复](AUTONOMY_AND_PLANS.md#最近安排与暂停恢复)，通过[中英文管理页](AUTONOMY_AND_PLANS.md#管理页隔离验证)和[按需查询及分组工具](AUTONOMY_AND_PLANS.md#对话工具隔离验证)隔离验证。普通提醒不强制归组。
 
-已用两条合成任务交替操作聊天工具与管理页接口，覆盖并发恢复、重启及暂停计划导出。下一步把 JSON 副本导入、SQLite 独占接管、计划操作、备份核验、停用和回退串成可重复演练，明确切换条件和回退影响。保留[模型体验验收](MODEL_EVALUATION.md)。真实切换另行确认。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[演练记录](OFFLINE_REHEARSAL.md)。
+已用合成任务交替操作聊天工具与管理页接口，覆盖并发恢复、重启及暂停计划导出。[迁移演练和本机切换](SQLITE_ADAPTER.md#正式切换)已完成。后续优先核对自然到期时的投递证据、完善独立备份恢复，再进行[模型体验验收](MODEL_EVALUATION.md)。详见[交接](HANDOFF.md)、[接口核验](GUIDE_CHECK_V350.md)和[初期演练记录](OFFLINE_REHEARSAL.md)。
 
 ## 实施顺序
 
