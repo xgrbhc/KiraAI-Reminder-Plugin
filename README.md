@@ -4,7 +4,9 @@
 
 # 🌟 KiraAI Reminder Plugin
 
-**高可用、全功能、智能化的 KiraAI 定时提醒生态插件**
+**为 KiraAI 提供时间管理、自主唤醒与未来行动编排能力**
+
+你可以请 AI 准时提醒，也可以让它在已开放的会话中自行安排回看。到时，即使没有新消息，AI 也能结合最新进展决定回应、保持沉默或改天再看。
 
 ![Version](https://img.shields.io/badge/version-v2.5.0-blue.svg)
 

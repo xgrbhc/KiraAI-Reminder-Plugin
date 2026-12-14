@@ -4,9 +4,9 @@
 
 ## 接手顺序
 
-1. 在插件目录查看 `git status --short` 和近期提交。工程边界见[需求第 5 节](REQUIREMENTS.md#5-工程结构与主项目兼容)，产品选择见第 8–11 节。只补读本次改动涉及的专题。改宿主接入时查[v3.5.0 接口核对](GUIDE_CHECK_V350.md)。
+1. 在插件目录查看 `git status --short` 和近期提交。先看[定位与职责](REQUIREMENTS.md#1-定位与范围)，工程边界见第 5 节，产品选择见第 8–11 节。按需查专题，改宿主接入时查[v3.5.0 接口核对](GUIDE_CHECK_V350.md)。
 2. 日常运行 `python tests/run.py`，再选[对应模块](TESTING.md)。跨模块用 `core`，发布前用 `full`。默认只输出摘要。
-3. [待办与验收](ROADMAP.md)只记未完成事项。更新本页时替换过期状态，历史过程留在 Git 和[归档](archive/README.md)。
+3. [开发计划](ROADMAP.md)区分当前待办和长期候选方向。更新本页时替换过期状态，历史过程留在 Git 和[归档](archive/README.md)。
 
 ## 运行边界
 
