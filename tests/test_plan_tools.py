@@ -154,6 +154,9 @@ def test_tool_lifetime_json_and_filtered_requests(running, reminder_main, tmp_pa
                 "❌"
             )
             group = await request_for(plugin, batch(message(mentioned=False)))
+            assert LIST in group and MANAGE in group
+            plugin.config.group_create_policy = "admin_only"
+            group = await request_for(plugin, batch(message(mentioned=False)))
             assert LIST in group and MANAGE not in group
             assert json.loads(await old.execute(event))["plans"] == []
         assert (await old.execute(event)).startswith("❌")

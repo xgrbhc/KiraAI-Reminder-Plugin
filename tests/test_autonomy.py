@@ -99,7 +99,7 @@ def test_random_plan_generation_and_id(reminder_main, monkeypatch):
         "reminder_autonomous_random_check_qq_dm_10001_20990101_1000"
     )
     plugin.config.random_check_end_hour = 9
-    assert plugin._random_check_window() == (10, 23)
+    assert plugin._random_check_window() == (8, 23)
 
 
 def test_loading_state_only_normalizes_in_memory(reminder_main, tmp_path: Path):
@@ -108,6 +108,32 @@ def test_loading_state_only_normalizes_in_memory(reminder_main, tmp_path: Path):
         state = await plugin._load_autonomy_state()
         assert state == {"sessions": {}}
         assert not plugin._autonomy_storage.path.exists()
+
+    asyncio.run(run())
+
+
+def test_default_checks_wait_for_allowed_session_then_schedule_four_times(reminder_main, tmp_path, monkeypatch):
+    async def run():
+        plugin = make_autonomy_plugin(reminder_main, tmp_path)
+        plugin.config = reminder_main.ReminderConfig()
+        await plugin._start_autonomous_jobs()
+        assert not plugin._scheduler.jobs
+        assert not plugin._autonomy_storage.path.exists()
+
+        sid = "qq:dm:10001"
+        plugin.config.allowed_sessions = [sid]
+        autonomy = sys.modules[reminder_main.AutonomyCoordinator.__module__]
+        monkeypatch.setattr(autonomy, "get_local_now", lambda: dt.datetime(2099, 1, 1, 7))
+        await plugin._start_autonomous_jobs()
+        triggers = {opt["id"]: opt["trigger"] for _, opt in plugin._scheduler.jobs}
+        daily = triggers["reminder_autonomous_daily_cycle"]
+        now = dt.datetime(2099, 1, 1, 7, tzinfo=daily.timezone)
+        assert daily.get_next_fire_time(None, now) == now.replace(hour=9)
+        assert triggers["reminder_autonomous_followup_due"].interval == dt.timedelta(minutes=5)
+        times = (await plugin._autonomy_storage.load())["sessions"][sid]["random_check_times"]
+        assert len(set(times)) == 4
+        assert all("2099-01-01 08:00" <= t < "2099-01-01 23:00" for t in times)
+        assert all(plugin._random_job_id(sid, t) in triggers for t in times)
 
     asyncio.run(run())
 

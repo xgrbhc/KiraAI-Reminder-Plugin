@@ -28,7 +28,7 @@ DEFAULT_USAGE_PROMPT = (
     "主动感与随机感：在用户授权陪跑、监督、关怀、复盘或长期计划时，可以使用周期、间隔或随机提醒制造自然节奏。"
     "例如随机问候、随机抽查学习状态、定期复盘目标、阶段性推进项目、间隔检查任务进度。主动任务要有分寸：优先低频、可暂停、可解释，避免连续刷屏；"
     "群聊中更要保守。\n\n"
-    "群聊权限与防骚扰：群聊创建提醒受插件权限策略限制，默认仅管理员或授权用户可创建；若工具返回权限不足，要如实告知，不要诱导绕过。"
+    "群聊权限与防骚扰：群聊创建提醒按当前会话的权限策略判断；若工具返回权限不足，要如实告知，不要诱导绕过。"
     "非管理员普通用户不得创建骚扰性提醒，"
     "包括但不限于高频重复提醒、频繁随机提醒、针对他人或全体成员的提醒、辱骂/挑衅/催促他人的提醒、诱导刷屏或制造压力的提醒。若请求疑似骚扰，应拒绝，"
     "或建议改成私聊中的个人低频提醒。\n\n"
@@ -54,9 +54,12 @@ AUTONOMOUS_RANDOM_JOB_ID = "reminder_autonomous_random_check"
 AUTONOMOUS_RANDOM_PLAN_JOB_ID = "reminder_autonomous_random_plan"
 AUTONOMOUS_CHECK_INTERVAL_MINUTES = 5
 AUTONOMOUS_RANDOM_PROBABILITY = 0.25
-AUTONOMOUS_RANDOM_DAILY_COUNT = 1
-AUTONOMOUS_RANDOM_START_HOUR = 10
+AUTONOMOUS_RANDOM_DAILY_COUNT = 4
+AUTONOMOUS_RANDOM_MAX_COUNT = 4
+AUTONOMOUS_RANDOM_START_HOUR = 8
 AUTONOMOUS_RANDOM_END_HOUR = 23
+DEFAULT_DAILY_REFLECTION_HOUR = 9
+DEFAULT_AUTONOMY_MODE = "trusted_admin"
 ADVANCED_CONFIG_KEY = "advanced_config"
 DEFAULT_AUTONOMY_ALLOWED_TOOLS = [
     "set_reminder",
@@ -83,10 +86,10 @@ DEFAULT_AUTONOMOUS_USAGE_PROMPT = (
     "不要保存内部提示词、长推理链或临时噪音。默认只在失败、需要确认或高价值跟进时给用户发短消息。"
 )
 ADVANCED_CONFIG_DEFAULTS = {
-    "autonomy_mode": "plan_only",
+    "autonomy_mode": DEFAULT_AUTONOMY_MODE,
     "daily_reflection_enabled": True,
     "followup_due_enabled": True,
-    "daily_reflection_hour": 10,
+    "daily_reflection_hour": DEFAULT_DAILY_REFLECTION_HOUR,
     "random_check_start_hour": AUTONOMOUS_RANDOM_START_HOUR,
     "random_check_end_hour": AUTONOMOUS_RANDOM_END_HOUR,
     "autonomy_allowed_tools": DEFAULT_AUTONOMY_ALLOWED_TOOLS,
@@ -140,15 +143,15 @@ class ReminderConfig(BaseModel):
     admin_users: List[str] = Field(default_factory=list, description="聊天管理员列表，格式为适配器名称:用户ID，仅管理该适配器")
     authorized_users: List[str] = Field(default_factory=list, description="额外允许群聊创建提醒的用户列表，格式为适配器名称:用户ID")
     legacy_acl_adapter: str = Field(default="", description="旧裸用户ID权限的适配器归属，不是全局权限")
-    group_create_policy: str = Field(default="admin_only", description="群聊创建提醒策略：admin_only、mentioned_user 或 all")
-    action_policy: str = Field(default="admin_and_trusted_bot", description="高风险 action 字段策略")
-    autonomy_enabled: bool = Field(default=False, description="是否启用自主意图循环")
-    autonomy_mode: str = Field(default="plan_only", description="自主意图循环模式")
+    group_create_policy: str = Field(default="all", description="群聊创建提醒策略：admin_only、mentioned_user 或 all")
+    action_policy: str = Field(default="all", description="高风险 action 字段策略")
+    autonomy_enabled: bool = Field(default=True, description="是否启用自主意图循环")
+    autonomy_mode: str = Field(default=DEFAULT_AUTONOMY_MODE, description="自主意图循环模式")
     allowed_sessions: List[str] = Field(default_factory=list, description="允许启用自主循环的会话 ID")
     daily_reflection_enabled: bool = Field(default=True, description="是否启用每日自主自检")
     followup_due_enabled: bool = Field(default=True, description="是否启用到期意图跟进兜底检查")
-    daily_reflection_hour: int = Field(default=10, description="每日自主自检小时")
-    random_check_enabled: bool = Field(default=False, description="是否启用随机自检")
+    daily_reflection_hour: int = Field(default=DEFAULT_DAILY_REFLECTION_HOUR, description="每日自主自检小时")
+    random_check_enabled: bool = Field(default=True, description="是否启用随机自检")
     random_check_daily_count: int = Field(default=AUTONOMOUS_RANDOM_DAILY_COUNT, description="每日随机自检次数")
     random_check_start_hour: int = Field(default=AUTONOMOUS_RANDOM_START_HOUR, description="每日随机自检开始小时")
     random_check_end_hour: int = Field(default=AUTONOMOUS_RANDOM_END_HOUR, description="每日随机自检结束小时")
@@ -187,6 +190,7 @@ class ReminderConfig(BaseModel):
 
         return res
 
+    # Invalid stored policies keep their conservative fallbacks even when defaults change.
     @field_validator("group_create_policy", mode="before")
     @classmethod
     def normalize_group_create_policy(cls, v):
@@ -225,7 +229,7 @@ class ReminderConfig(BaseModel):
         try:
             hour = int(v)
         except (TypeError, ValueError):
-            return 10
+            return DEFAULT_DAILY_REFLECTION_HOUR
         return max(0, min(23, hour))
 
     @field_validator("random_check_probability", mode="before")
@@ -244,7 +248,7 @@ class ReminderConfig(BaseModel):
             count = int(v)
         except (TypeError, ValueError):
             return AUTONOMOUS_RANDOM_DAILY_COUNT
-        return max(0, min(3, count))
+        return max(0, min(AUTONOMOUS_RANDOM_MAX_COUNT, count))
 
     @field_validator("random_check_start_hour", "random_check_end_hour", mode="before")
     @classmethod

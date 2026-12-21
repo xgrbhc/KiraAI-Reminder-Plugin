@@ -85,12 +85,29 @@ async def exercise():
         old_scheduler = plugin._scheduler
         old_task = plugin._health_task
         if phase == "load":
+            assert plugin.config.group_create_policy == plugin.config.action_policy == "all"
+            assert plugin.config.autonomy_enabled and plugin.config.autonomy_mode == "trusted_admin"
+            assert plugin.config.random_check_enabled and plugin.config.random_check_daily_count == 4
+            assert not plugin.config.allowed_sessions and not plugin._scheduler.get_jobs()
             await plugin._storage.save({sid: [{
                 "time": "2099-01-01 10:00", "creator_id": "alice",
                 "repeat": "none", "content": "check", "job_id": job_id,
             }]})
-            await manager.update_plugin_config(pid, {"autonomy_enabled": False})
+            await manager.update_plugin_config(pid, {
+                "autonomy_enabled": False, "group_create_policy": "admin_only",
+                "action_policy": "admin_and_trusted_bot", "random_check_enabled": False,
+                "random_check_daily_count": 1, "advanced_config": {
+                    "autonomy_mode": "plan_only", "daily_reflection_hour": 10,
+                    "random_check_start_hour": 10,
+                },
+            })
         else:
+            assert not plugin.config.autonomy_enabled and not plugin.config.random_check_enabled
+            assert plugin.config.group_create_policy == "admin_only"
+            assert plugin.config.action_policy == "admin_and_trusted_bot"
+            assert plugin.config.autonomy_mode == "plan_only"
+            assert plugin.config.random_check_daily_count == 1
+            assert plugin.config.daily_reflection_hour == plugin.config.random_check_start_hour == 10
             assert [job.id for job in plugin._scheduler.get_jobs()] == [job_id]
             if phase == "config":
                 await manager.reload(pid)

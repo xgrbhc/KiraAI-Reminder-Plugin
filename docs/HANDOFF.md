@@ -1,6 +1,6 @@
 # KiraAI Reminder Plugin 开发交接
 
-2026-12-14 · 分支 `codex/review-232ce1a` · 本机 KiraAI v3.5.0 · 插件清单 2.5.0，新增功能未对外发布。
+2026-12-21 · 分支 `codex/review-232ce1a` · 本机 KiraAI v3.5.0 · 插件清单 2.5.0，新增功能未对外发布。
 
 ## 接手顺序
 
@@ -9,6 +9,8 @@
 3. [开发计划](ROADMAP.md)区分当前待办和长期候选方向。更新本页时替换过期状态，历史过程留在 Git 和[归档](archive/README.md)。
 
 ## 运行边界
+
+- [新安装默认值](REQUIREMENTS.md#4-主动性可靠性与用户控制)为群聊创建和动作均 `all`，自主开启且模式为 `trusted_admin`。允许会话初始为空。升级时留意缺失配置项会由宿主补齐。
 
 - 本机已用 `6773a5d` [切换 SQLite](SQLITE_ADAPTER.md#正式切换)，已核对完整导出、管理接口和调度。该次授权已执行。其他实例默认 JSON。
 - 插件数据目录由 `ctx.get_plugin_data_dir()` 提供。当前写入 `reminders.sqlite3`。保留 `sqlite-active.json` 和冻结的三份原 JSON，启动会校验。勿在运行目录做演练或直接降级。

@@ -151,18 +151,39 @@ def test_fresh_main_import_keeps_single_registration_set(reminder_main):
                 sys.modules.pop(module_name, None)
 
 
+def test_new_install_defaults_match_schema_and_advanced_migration(reminder_main):
+    schema = json.loads((PLUGIN_DIR / "schema.json").read_text(encoding="utf-8"))
+    fields = {**schema, **schema["advanced_config"]["fields"]}
+    defaults = reminder_main.ReminderConfig()
+    expected = {
+        "group_create_policy": "all", "action_policy": "all",
+        "autonomy_enabled": True, "autonomy_mode": "trusted_admin",
+        "allowed_sessions": [], "daily_reflection_enabled": True,
+        "followup_due_enabled": True, "daily_reflection_hour": 9,
+        "random_check_enabled": True, "random_check_daily_count": 4,
+        "random_check_start_hour": 8, "random_check_end_hour": 23,
+    }
+    for key, value in expected.items():
+        assert fields[key]["default"] == getattr(defaults, key) == value
+        if key in reminder_main.ADVANCED_CONFIG_DEFAULTS:
+            assert reminder_main.ADVANCED_CONFIG_DEFAULTS[key] == value
+    assert {"exec", "manage_background_exec"} <= defaults.effective_autonomy_tools()
+
+
 def test_config_compatibility_and_validation(reminder_main):
     config = reminder_main.ReminderConfig(
         admin_users="10001，10002\n10003",
         group_create_policy="invalid",
         action_policy="invalid",
+        autonomy_mode="invalid",
         random_check_daily_count=99,
         daily_reflection_hour=-1,
     )
     assert config.admin_users == ["10001", "10002", "10003"]
     assert config.group_create_policy == "admin_only"
     assert config.action_policy == "admin_and_trusted_bot"
-    assert config.random_check_daily_count == 3
+    assert config.autonomy_mode == "plan_only"
+    assert config.random_check_daily_count == 4
     assert config.daily_reflection_hour == 0
 
     legacy = {"autonomy_mode": "off", "advanced_config": {"autonomy_mode": "observe"}}

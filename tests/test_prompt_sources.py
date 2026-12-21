@@ -72,6 +72,22 @@ def test_plugin_resolves_sources_independently(reminder_main, nested):
     assert plugin._get_autonomous_usage_prompt() == ""
 
 
+def test_group_policy_upgrade_follows_only_the_unmodified_default():
+    current = defaults.DEFAULT_USAGE_PROMPT
+    previous = current.replace(
+        "群聊创建提醒按当前会话的权限策略判断",
+        "群聊创建提醒受插件权限策略限制，默认仅管理员或授权用户可创建",
+    )
+    assert previous != current
+    config = {"usage_prompt": previous, "usage_prompt_source": "auto"}
+    assert settings.resolve_prompt(config, "usage_prompt", current) == current
+    assert config["usage_prompt"] == previous
+    config["usage_prompt_source"] = "custom"
+    assert settings.resolve_prompt(config, "usage_prompt", current) == previous
+    edited = previous + "\n保留我的群聊规则。"
+    assert settings.resolve_prompt({"usage_prompt": edited}, "usage_prompt", current) == edited
+
+
 def test_schema_works_with_core_and_has_matching_defaults():
     from core.config.config_field import create_field_from_schema
 
