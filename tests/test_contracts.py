@@ -183,7 +183,8 @@ def test_config_compatibility_and_validation(reminder_main):
     assert config.group_create_policy == "admin_only"
     assert config.action_policy == "admin_and_trusted_bot"
     assert config.autonomy_mode == "plan_only"
-    assert config.random_check_daily_count == 4
+    assert config.random_check_daily_count == 24
+    assert reminder_main.ReminderConfig(random_check_daily_count=-1).random_check_daily_count == 0
     assert config.daily_reflection_hour == 0
 
     legacy = {"autonomy_mode": "off", "advanced_config": {"autonomy_mode": "observe"}}

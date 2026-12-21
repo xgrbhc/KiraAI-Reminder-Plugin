@@ -112,10 +112,13 @@ def test_loading_state_only_normalizes_in_memory(reminder_main, tmp_path: Path):
     asyncio.run(run())
 
 
-def test_default_checks_wait_for_allowed_session_then_schedule_four_times(reminder_main, tmp_path, monkeypatch):
+@pytest.mark.parametrize("count", [0, 4, 8, 24])
+def test_checks_wait_for_allowed_session_then_schedule_configured_count(
+    reminder_main, tmp_path, monkeypatch, count,
+):
     async def run():
         plugin = make_autonomy_plugin(reminder_main, tmp_path)
-        plugin.config = reminder_main.ReminderConfig()
+        plugin.config = reminder_main.ReminderConfig(random_check_daily_count=count)
         await plugin._start_autonomous_jobs()
         assert not plugin._scheduler.jobs
         assert not plugin._autonomy_storage.path.exists()
@@ -130,8 +133,11 @@ def test_default_checks_wait_for_allowed_session_then_schedule_four_times(remind
         now = dt.datetime(2099, 1, 1, 7, tzinfo=daily.timezone)
         assert daily.get_next_fire_time(None, now) == now.replace(hour=9)
         assert triggers["reminder_autonomous_followup_due"].interval == dt.timedelta(minutes=5)
+        assert sum(isinstance(t, DateTrigger) for t in triggers.values()) == count
+        if not count:
+            return
         times = (await plugin._autonomy_storage.load())["sessions"][sid]["random_check_times"]
-        assert len(set(times)) == 4
+        assert len(times) == len(set(times)) == count
         assert all("2099-01-01 08:00" <= t < "2099-01-01 23:00" for t in times)
         assert all(plugin._random_job_id(sid, t) in triggers for t in times)
 

@@ -108,10 +108,10 @@
     "name": "每日随机自检次数",
     "type": "integer",
     "default": 4,
-    "hint": "每个允许会话每天可安排 0～4 次随机检查，默认 4 次。填 0 停止随机检查。每日定时检查另计。",
+    "hint": "每个允许会话每天可安排 0～24 次随机检查，默认 4 次。填 0 停止随机检查，超过 24 按 24 次处理。每日定时检查另计。",
     "locales": {
       "en": {
-        "hint": "Each allowed session gets up to four random checks per day. The default is 4. Set 0 to disable random checks. The scheduled daily check is separate.",
+        "hint": "Each allowed session gets 0–24 random checks per day. The default is 4. Set 0 to disable random checks. Values above 24 are capped at 24. The scheduled daily check is separate.",
         "name": "Random checks per day"
       }
     }
