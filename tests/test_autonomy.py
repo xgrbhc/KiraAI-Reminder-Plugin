@@ -95,11 +95,88 @@ def test_random_plan_generation_and_id(reminder_main, monkeypatch):
     assert plugin._generate_random_check_times(dt.datetime(2099, 1, 1, 9, 0)) == [
         "2099-01-01 10:00", "2099-01-01 10:30"
     ]
+    assert plugin._generate_random_check_times(dt.datetime(2099, 1, 1, 10, 0)) == [
+        "2099-01-01 10:01", "2099-01-01 10:31"
+    ]
     assert plugin._random_job_id("qq:dm:10001", "2099-01-01 10:00") == (
         "reminder_autonomous_random_check_qq_dm_10001_20990101_1000"
     )
     plugin.config.random_check_end_hour = 9
     assert plugin._random_check_window() == (8, 23)
+
+
+def test_midnight_reload_keeps_one_random_plan_per_session(reminder_main, tmp_path, monkeypatch):
+    async def run():
+        plugin = make_autonomy_plugin(reminder_main, tmp_path)
+        plugin.config.random_check_enabled = True
+        sid = plugin.config.allowed_sessions[0]
+        autonomy = sys.modules[reminder_main.AutonomyCoordinator.__module__]
+        now = dt.datetime(2099, 1, 1, 0, 1)
+        monkeypatch.setattr(autonomy, "get_local_now", lambda: now)
+        draws = iter([["2099-01-01 10:00"], ["2099-01-01 11:00"]])
+        monkeypatch.setattr(autonomy, "generate_random_check_times", lambda *_: next(draws))
+        plugin._scheduler = reminder_main.AsyncIOScheduler()
+        plugin._scheduler.start(paused=True)
+        try:
+            await plugin._start_autonomous_jobs()
+            now = now.replace(minute=5)
+            await plugin._autonomous_random_daily_plan_job()
+            jobs = [job for job in plugin._scheduler.get_jobs() if isinstance(job.trigger, DateTrigger)]
+            assert [j.kwargs["scheduled_time"] for j in jobs] == ["2099-01-01 10:00"]
+            now = now.replace(day=2)
+            monkeypatch.setattr(autonomy, "generate_random_check_times", lambda *_: ["2099-01-02 10:00"])
+            await plugin._autonomous_random_daily_plan_job()
+            assert plugin._scheduler.get_job(plugin._random_job_id(sid, "2099-01-02 10:00"))
+        finally:
+            plugin._scheduler.shutdown(wait=False)
+            await asyncio.sleep(0)
+
+    asyncio.run(run())
+
+
+def test_duplicate_session_does_not_repeat_daily_check(reminder_main, tmp_path):
+    async def run():
+        plugin = make_autonomy_plugin(reminder_main, tmp_path)
+        sid = plugin.config.allowed_sessions[0]
+        plugin.config.allowed_sessions = [sid, sid]
+        published = []
+
+        async def publish(*args):
+            published.append(args)
+
+        plugin._publish_autonomous_notice = publish
+        await plugin._autonomous_daily_cycle_job()
+        assert published == [(sid, "daily_reflection")]
+
+    asyncio.run(run())
+
+
+def test_random_job_ids_preserve_session_boundaries(reminder_main):
+    key = reminder_main.random_job_id
+    when = "2099-01-01 10:00"
+    sessions = ("qq:dm:a:b", "qq:dm:a_b", "qq:dm:a%5Fb")
+    assert len({key(sid, when) for sid in sessions}) == len(sessions)
+
+
+def test_replaced_or_disabled_random_check_does_not_publish(reminder_main, tmp_path):
+    async def run():
+        plugin = make_autonomy_plugin(reminder_main, tmp_path)
+        sid = plugin.config.allowed_sessions[0]
+        plugin.config.random_check_enabled = True
+        when = "2099-01-01 11:00"
+        await plugin._autonomy_storage.save({"sessions": {sid: {
+            "random_check_plan_date": "2099-01-01", "random_check_times": [when],
+        }}})
+
+        async def unexpected(*args):
+            pytest.fail("A stale callback reached publication")
+
+        plugin._publish_autonomous_notice = unexpected
+        await plugin._autonomous_random_check_job(sid, "2099-01-01 10:00")
+        plugin.config.random_check_daily_count = 0
+        await plugin._autonomous_random_check_job(sid, when)
+
+    asyncio.run(run())
 
 
 def test_loading_state_only_normalizes_in_memory(reminder_main, tmp_path: Path):
@@ -233,6 +310,21 @@ def test_random_plan_persists_and_registers_future_job(reminder_main, tmp_path: 
         assert options["kwargs"] == {"sid": sid, "scheduled_time": "2099-01-01 10:00"}
 
     asyncio.run(run())
+
+
+def test_random_plan_save_failure_leaves_no_live_job(reminder_main, tmp_path, monkeypatch):
+    plugin = make_autonomy_plugin(reminder_main, tmp_path)
+    plugin.config.random_check_enabled = True
+    autonomy = sys.modules[reminder_main.AutonomyCoordinator.__module__]
+    monkeypatch.setattr(autonomy, "get_local_now", lambda: dt.datetime(2099, 1, 1, 8))
+
+    def reject(_):
+        raise OSError("simulated disk full")
+
+    monkeypatch.setattr(plugin._autonomy_storage, "_unsafe_save", reject)
+    with pytest.raises(OSError):
+        asyncio.run(plugin._schedule_autonomous_random_checks())
+    assert not plugin._scheduler.jobs
 
 
 def test_fired_followup_updates_intent_and_cleanup_only_removes_autonomous(

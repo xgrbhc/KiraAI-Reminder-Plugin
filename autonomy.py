@@ -114,7 +114,7 @@ def generate_random_check_times(config: Any, now: datetime.datetime) -> list[str
     start_hour, end_hour = random_check_window(config)
     day_start = now.replace(hour=start_hour, minute=0, second=0, microsecond=0)
     day_end = now.replace(hour=end_hour, minute=0, second=0, microsecond=0)
-    if now > day_start:
+    if now >= day_start:
         day_start = (now + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
     total_minutes = int((day_end - day_start).total_seconds() // 60)
     if total_minutes <= 0:
@@ -128,7 +128,8 @@ def generate_random_check_times(config: Any, now: datetime.datetime) -> list[str
 
 
 def random_job_id(sid: str, time_str: str) -> str:
-    safe_sid = sid.replace(":", "_")
+    # Escape literal separators before mapping the session delimiters to underscores.
+    safe_sid = sid.replace("%", "%25").replace("_", "%5F").replace(":", "_")
     safe_time = time_str.replace("-", "").replace(" ", "_").replace(":", "")
     return f"{AUTONOMOUS_RANDOM_JOB_ID}_{safe_sid}_{safe_time}"
 
@@ -171,7 +172,8 @@ class AutonomyCoordinator:
     def allowed_sessions(self) -> list[str]:
         if not self.enabled():
             return []
-        return [str(s).strip() for s in self.config.allowed_sessions if str(s).strip()]
+        sessions = (str(s).strip() for s in self.config.allowed_sessions)
+        return list(dict.fromkeys(s for s in sessions if s))
 
     async def load_state(self) -> dict[str, Any]:
         state = await self._autonomy_storage.load()
@@ -432,6 +434,7 @@ class AutonomyCoordinator:
         if self.config.random_check_daily_count <= 0:
             return
 
+        schedules = []
         async with self._autonomy_storage.modify() as state:
             now = get_local_now()
             today = now.strftime("%Y-%m-%d")
@@ -455,31 +458,39 @@ class AutonomyCoordinator:
                     session_state["random_check_plan_date"] = today
                     session_state["random_check_window"] = window_key
                     session_state["random_check_times"] = current_times
+                schedules.append((sid, current_times))
 
-                registered = 0
-                for time_str in current_times:
-                    run_at = parse_optional_time(str(time_str))
-                    if not run_at or run_at <= now:
-                        continue
-                    scheduler.add_job(
-                        self._random_check_callback,
-                        trigger=DateTrigger(run_date=run_at),
-                        id=random_job_id(sid, time_str),
-                        kwargs={"sid": sid, "scheduled_time": time_str},
-                        replace_existing=True,
-                        misfire_grace_time=600,
-                    )
-                    registered += 1
-                logger.info(
-                    f"[Reminder][Autonomous] 随机自检计划 sid={sid}, "
-                    f"date={today}, times={current_times}, registered={registered}"
+        # Publish jobs only after the store has committed the corresponding times.
+        for sid, current_times in schedules:
+            registered = 0
+            for time_str in current_times:
+                run_at = parse_optional_time(str(time_str))
+                if not run_at or run_at <= now:
+                    continue
+                scheduler.add_job(
+                    self._random_check_callback,
+                    trigger=DateTrigger(run_date=run_at),
+                    id=random_job_id(sid, time_str),
+                    kwargs={"sid": sid, "scheduled_time": time_str},
+                    replace_existing=True,
+                    misfire_grace_time=600,
                 )
+                registered += 1
+            logger.info(
+                f"[Reminder][Autonomous] 随机自检计划 sid={sid}, "
+                f"date={today}, times={current_times}, registered={registered}"
+            )
 
     async def random_daily_plan_job(self) -> None:
-        await self.schedule_random_checks(force_new=True)
+        # Startup between midnight and 00:05 may already have scheduled today's plan.
+        await self.schedule_random_checks()
 
     async def random_check_job(self, sid: str, scheduled_time: str = "") -> None:
-        if not (self.enabled() and self.config.random_check_enabled):
+        if not (
+            self.enabled()
+            and self.config.random_check_enabled
+            and self.config.random_check_daily_count > 0
+        ):
             return
 
         if sid not in self.allowed_sessions():
@@ -488,6 +499,11 @@ class AutonomyCoordinator:
         allow_create = sid not in state["sessions"]
         session_state = self._enabled_session(state, sid, allow_create=allow_create)
         if session_state is None:
+            return
+        if (
+            session_state.get("random_check_plan_date")
+            and scheduled_time not in session_state.get("random_check_times", [])
+        ):
             return
         try:
             await self._publish_autonomous_notice(sid, "random_check")
