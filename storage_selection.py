@@ -31,8 +31,10 @@ def selected(folder):
         raise ReminderStorageError(
             "SQLite 切换不完整，已停止加载，请核对数据库和启用标记"
         )
-    if not marker and (folder / PLAN_FILE).is_file() and (
-        (folder / MANIFEST).is_file() or (folder / "manifest.tmp").is_file()
+    if (
+        not marker
+        and (folder / PLAN_FILE).is_file()
+        and ((folder / MANIFEST).is_file() or (folder / "manifest.tmp").is_file())
     ):
         raise ReminderStorageError(
             "不能直接加载 SQLite 备份目录，请先用 restore 或 fallback 恢复到新目录"

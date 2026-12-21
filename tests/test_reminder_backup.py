@@ -27,11 +27,15 @@ def active(source, tmp_path):
     return source
 
 
-def test_export_folder_never_loads_as_a_live_json_store(active, tmp_path, reminder_main):
+def test_export_folder_never_loads_as_a_live_json_store(
+    active, tmp_path, reminder_main
+):
     async def run():
         saved = tmp_path / "initial"
         original = archive.read_backup(saved)
-        plugin = reminder_main.ReminderPlugin(SimpleNamespace(get_plugin_data_dir=lambda: saved), {})
+        plugin = reminder_main.ReminderPlugin(
+            SimpleNamespace(get_plugin_data_dir=lambda: saved), {}
+        )
         try:
             with pytest.raises(admin.ReminderStorageError, match="备份"):
                 await plugin.initialize()
