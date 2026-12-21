@@ -1,8 +1,8 @@
 # KiraAI Reminder Plugin 开发交接
 
-2026-12-21 · 分支 `codex/review-232ce1a` · 本机 KiraAI v3.5.0 · 插件清单 2.5.0，新增功能未对外发布。
+2026-12-21 · 本机 KiraAI v3.5.0 · 插件清单 2.6.0。公开发行状态以 [GitHub Releases](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/releases) 为准。
 
-[v2.6.0 发布前审查](REVIEW_V260.md)已完成隔离回归和旧版升级演练。[发行说明草稿](../CHANGELOG.md#未发布)列出默认权限、调用频次与升级风险。下一步见[当前待办](ROADMAP.md#当前待办)。
+[v2.6.0 发布前审查](REVIEW_V260.md)已完成隔离回归和旧版升级演练。[发行说明](RELEASE_NOTES_v2.6.0.md)列出默认权限、调用频次与升级风险。下一步见[当前待办](ROADMAP.md#当前待办)。
 
 ## 接手顺序
 
