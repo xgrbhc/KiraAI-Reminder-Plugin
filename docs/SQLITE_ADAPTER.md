@@ -58,6 +58,8 @@ await copy.close()
 
 ## 备份和回退
 
+备份目录只供校验和恢复。未启用 SQLite 的目录同时含 `plans.json` 和 `manifest.json` 或其临时文件 `manifest.tmp` 时，插件会停止加载，避免把备份当作运行中的 JSON 数据改写。请保留原件，使用 `restore` 或 `fallback` 输出到全新目录。不要删除清单绕过检查。
+
 在插件根目录，使用装有插件依赖的 Python 3.12 环境运行 [reminder_backup.py](../reminder_backup.py)。这是独立管理工具，无需启动宿主。以下 PowerShell 示例假定插件位于 `data/plugins/` 下，`$work` 指向已创建、限制访问的本地备份目录。每个输出目录必须全新且在来源目录之外。建议每批单独命名。
 
 ```powershell
