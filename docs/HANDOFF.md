@@ -1,15 +1,16 @@
 # KiraAI Reminder Plugin 开发交接
 
-2026-12-22 · 本机 KiraAI v3.5.0 · 插件清单 2.6.1，已接入 [SQLite 自动迁移](SQLITE_ADAPTER.md#自动迁移)。公开发行状态以 [GitHub Releases](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/releases) 为准。
+2026-12-22 · 本机 KiraAI v3.5.0 · 插件清单 2.6.2。公开发行状态以 [GitHub Releases](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/releases) 为准。
 
-[v2.6.1 发行说明](RELEASE_NOTES_v2.6.1.md)列出升级与回退方式。原权限和调用频次见 [v2.6.0 发行说明](RELEASE_NOTES_v2.6.0.md)。下一步见[当前待办](ROADMAP.md#当前待办)。
+[v2.6.2 发行说明](RELEASE_NOTES_v2.6.2.md)列出计划编辑与间隔调度的变化。存储切换见 [v2.6.1 发行说明](RELEASE_NOTES_v2.6.1.md)。原权限和调用频次见 [v2.6.0 发行说明](RELEASE_NOTES_v2.6.0.md)。下一步见[当前待办](ROADMAP.md#当前待办)。
 
-## v2.6.2 开发中
+## v2.6.2 发布前审查
 
-- [Issue #3](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/issues/3) 的[计划改名和间隔恢复](AUTONOMY_AND_PLANS.md)已实现。采用策略 B，保留原节奏，跳过错过的时刻。未新增配置或数据库版本。清单和发行标记仍为 v2.6.1。
-- 2026-12-22 Windows 隔离验证通过 Python 1,032 项、Node 90 项、浏览器 2 项及资源指纹检查。KiraAI v3.5.0、v3.4.2、v2.24.2 均通过宿主基础验证。未连接真实模型和适配器。
-- 在三个独立进程中使用同一份临时 SQLite 数据。v2.6.1 标签代码在 18:07 恢复后排到 20:07，开发版在 18:12 读到相同计划，按 15:39 开始、每隔 120 分钟恢复到 19:39，单次 18:30 保持不变。暂停并改名后再用 v2.6.1 打开，标题、版本、成员编号和暂停状态保留。该演练仅供兼容性验证。
-- 下一步按[待办](ROADMAP.md#当前待办)复验定版包。Linux 迁移成功是用户对 v2.6.1 的反馈，尚未在 Linux 上验证本开发版。
+- [Issue #3](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/issues/3) 的[计划改名和间隔恢复](AUTONOMY_AND_PLANS.md)已实现。采用策略 B，保留原节奏，跳过错过的时刻。未新增配置或数据库版本。
+- 已修复审查时发现的旧数据兼容问题。早期版本可能写入浮点间隔，严格限定为整数会使自动迁移回退且提醒无法登记。[新增用例](../tests/test_automatic_migration.py)核对 120.0 和 2.5 分钟在迁移、计划详情和重启后的表现。
+- 2026-12-22 Windows 隔离验证通过 Python 1,034 项、Node 90 项、浏览器 2 项及资源指纹检查。KiraAI v3.5.0、v3.4.2、v2.24.2 均通过宿主基础验证。未连接真实模型和适配器。
+- 在三个独立进程中使用同一份临时 SQLite 数据。v2.6.1 在 18:07 恢复后排到 20:07，v2.6.2 在 18:12 读到相同计划，按 15:39 开始、每隔 120 分钟恢复到 19:39，单次 18:30 保持不变。暂停并改名后再用 v2.6.1 打开，标题、版本、成员编号和暂停状态保留。该演练仅供兼容性验证。
+- Linux 迁移成功是用户对 v2.6.1 的反馈，本轮未在 Linux 上验证。实际模型调用、自然触发和平台送达见[待办](ROADMAP.md#当前待办)。
 
 ## 接手顺序
 

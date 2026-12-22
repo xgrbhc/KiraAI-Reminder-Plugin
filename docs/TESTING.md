@@ -29,7 +29,7 @@
 
 在插件 Git 仓库运行 `python tests/check_release.py`。它读取已提交的 HEAD，在内存中分别用 Git 自动换行关闭和开启两种设置生成 ZIP，核对归档完整性、必需文件、常见运行文件名、README 徽章、更新记录、发行说明和管理页资源指纹。文件名筛查无法检查文件内容是否含有私密信息。未提交的更改不会进入归档。
 
-正式定版后加目标版本，例如 `python tests/check_release.py --version 2.6.1`。版本不符时返回非零。归档检查和 `python tests/run.py full` 需针对同一候选提交完成，详见[迁移验收](SQLITE_ADAPTER.md#2026-12-22-隔离验收)。
+正式定版后加目标版本，例如 `python tests/check_release.py --version 2.6.2`。版本不符时返回非零。归档检查和 `python tests/run.py full` 需针对同一候选提交完成，候选包还需复验[跨版本升级](HANDOFF.md#v262-发布前审查)。
 
 ## 2026-12-13 精简基线
 
