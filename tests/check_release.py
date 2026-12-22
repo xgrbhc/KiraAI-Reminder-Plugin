@@ -22,6 +22,10 @@ EXCLUDED = {
     "autonomous_state.json",
     "delivery_state.json",
     "sqlite-active.json",
+    "sqlite-activating.json",
+    "json-only",
+    "migration-source.json",
+    "followup_pending.json",
     "plans.json",
     "migration-backups",
 }
@@ -38,15 +42,31 @@ def check_archive(commit, autocrlf):
         files = [p for p in archive.namelist() if not p.endswith("/")]
         for name in files:
             path = PurePosixPath(name.lower())
-            if EXCLUDED.intersection(path.parts) or path.suffix in {
-                ".db",
-                ".sqlite",
-                ".sqlite3",
-                ".bak",
-                ".pyc",
-                ".log",
-                ".pem",
-            }:
+            if (
+                EXCLUDED.intersection(path.parts)
+                or any(
+                    part.startswith((".sqlite-stage-", "reminders.sqlite3."))
+                    or part.endswith(
+                        (
+                            ".sqlite3-wal",
+                            ".sqlite3-shm",
+                            ".sqlite3-journal",
+                            ".backup.json",
+                        )
+                    )
+                    for part in path.parts
+                )
+                or path.suffix
+                in {
+                    ".db",
+                    ".sqlite",
+                    ".sqlite3",
+                    ".bak",
+                    ".pyc",
+                    ".log",
+                    ".pem",
+                }
+            ):
                 raise ValueError(f"Unexpected release file: {name}")
         manifest = json.loads(archive.read("manifest.json"))
         for name in (
@@ -54,6 +74,9 @@ def check_archive(commit, autocrlf):
             "schema.json",
             "requirements.txt",
             "reminder_backup.py",
+            "automatic_migration.py",
+            "storage_selection.py",
+            "sqlite_store.py",
             manifest["icon"],
         ):
             if name not in files:
@@ -61,6 +84,14 @@ def check_archive(commit, autocrlf):
         version = manifest["version"]
         if f"version-v{version}-" not in archive.read("README.md").decode():
             raise ValueError("README version differs from manifest")
+        latest = re.search(
+            r"(?m)^## (\d+\.\d+\.\d+)（", archive.read("CHANGELOG.md").decode()
+        )
+        if not latest or latest[1] != version:
+            raise ValueError("CHANGELOG version differs from manifest")
+        notes = archive.read(f"docs/RELEASE_NOTES_v{version}.md").decode()
+        if not notes.startswith(f"# v{version}｜"):
+            raise ValueError("Release notes differ from manifest")
         html = archive.read("web/index.html").decode()
         urls = re.findall(r'(?:src|href)="\./([^"?]+)\?v=([^"]+)"', html)
         if not urls:

@@ -8,11 +8,11 @@
 
 你可以请 AI 准时提醒，也可以让它在已开放的会话中自行安排回看。到时，即使没有新消息，AI 也能结合最新进展决定回应、保持沉默或改天再看。
 
-![Version](https://img.shields.io/badge/version-v2.6.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v2.6.1-blue.svg)
 
-查看 [v2.6.0 发行说明](docs/RELEASE_NOTES_v2.6.0.md)和[更新记录](CHANGELOG.md)。继续开发请从[开发交接](docs/HANDOFF.md)开始。
+查看 [v2.6.1 发行说明](docs/RELEASE_NOTES_v2.6.1.md)和[更新记录](CHANGELOG.md)。继续开发请从[开发交接](docs/HANDOFF.md)开始。
 
-**开发版（尚未发布）**　新安装默认使用 SQLite。旧版 JSON 实例首次启动时会[自动备份、迁移和校验](docs/SQLITE_ADAPTER.md#自动迁移)。切换前失败且旧数据可用时，插件继续使用 JSON，下次启动重试。已发布的 v2.6.0 仍需[手动切换](docs/SQLITE_ADAPTER.md#正式切换)。
+**从 v2.6.1 起**　新安装默认使用 SQLite。旧版 JSON 实例首次启动时会[自动备份、迁移和校验](docs/SQLITE_ADAPTER.md#自动迁移)。切换前失败且旧数据可用时，插件继续使用 JSON，下次启动重试。升级前请另存插件配置和数据目录。
 
 切换成功后，管理页可在时间列表和[长期计划](docs/AUTONOMY_AND_PLANS.md#管理页隔离验证)之间切换，符合权限的会话可使用[计划对话工具](docs/AUTONOMY_AND_PLANS.md#对话工具隔离验证)。原有提醒不会自动归组。
 
@@ -49,6 +49,11 @@
 ---
 
 ## 📦 安装与配置
+
+### v2.6.1 升级注意事项
+
+- 更新前确保同一数据目录只有一个写入实例。已启用 SQLite 的实例继续使用原库。若中断后发现原件变化，插件会保留现场并停止加载，请先核对文件和备份。
+- 本版 `fallback` 生成的副本含 `json-only` 标记，重载后继续使用 JSON。需要将旧版 JSON 回退副本保留为 JSON 时，请在该副本首次启用前创建同名空文件。
 
 ### v2.6.0 升级注意事项
 
