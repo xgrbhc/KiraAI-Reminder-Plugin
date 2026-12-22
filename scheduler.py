@@ -21,7 +21,7 @@ from .job_sync import inactive, schedule_key
 from .self_check import CAPABILITY, is_self_check
 from .state_validation import validate_job_ids
 from .storage import ReminderStorage, ReminderStorageError, in_session
-from .time_utils import get_local_now, parse_time_string
+from .time_utils import get_local_now, is_stored_interval, parse_time_string
 
 _HEALTH_CHECK_INTERVAL = 60
 _FIRE_MAX_RETRIES = 3
@@ -29,15 +29,17 @@ _FIRE_RETRY_DELAY = 5
 
 
 def next_interval_start(
-    anchor: datetime.datetime, minutes: int, now: datetime.datetime
+    anchor: datetime.datetime, minutes: int | float, now: datetime.datetime
 ) -> datetime.datetime:
     """Return the first strictly future tick on the original elapsed-time grid."""
-    if type(minutes) is not int or minutes <= 0:
-        raise ValueError("间隔分钟数必须是正整数")
+    if not is_stored_interval(minutes):
+        raise ValueError("保存的间隔分钟数无效")
     # Use elapsed time across UTC offset changes, just like IntervalTrigger.
     start = anchor.astimezone(datetime.timezone.utc)
     elapsed = now.astimezone(datetime.timezone.utc) - start
     step = datetime.timedelta(minutes=minutes)
+    if not step:
+        raise ValueError("保存的间隔过短")
     ticks = max(0, elapsed // step + 1)
     return (start + ticks * step).astimezone()
 

@@ -9,7 +9,7 @@ from apscheduler.schedulers.base import STATE_PAUSED, STATE_RUNNING
 from .job_sync import schedule_key
 from .plan_preview import Plan
 from .state_validation import ReminderStorageError
-from .time_utils import get_local_now, parse_time_string
+from .time_utils import get_local_now, is_stored_interval, parse_time_string
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class TaskView:
     next_run_time: str | None
     pause_reasons: tuple[str, ...]
     is_random: bool
-    interval_minutes: int | None = None
+    interval_minutes: int | float | None = None
 
     def as_payload(self):
         row = asdict(self)
@@ -127,7 +127,7 @@ def build_view(plan: Plan, sid: str, records: list[dict], scheduler: Any) -> Pla
             when.strftime("%Y-%m-%d %H:%M") if when is not None else None,
             reasons,
             bool(record.get("is_random")),
-            interval if type(interval) is int and interval > 0 else None,
+            interval if is_stored_interval(interval) else None,
         )
         rows.append((when.timestamp() if when is not None else float("inf"), task))
     tasks = tuple(task for _, task in sorted(rows, key=lambda row: row[0]))

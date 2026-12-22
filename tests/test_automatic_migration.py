@@ -277,3 +277,38 @@ def test_committed_database_failure_cannot_fall_back(source, reminder_main):
         assert other._scheduler is None and not path.exists()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("minutes", [120.0, 2.5])
+def test_legacy_numeric_interval_survives_migration_and_restart(
+    source, reminder_main, minutes
+):
+    from _events import batch, message
+
+    async def run():
+        path = source / offline.REMINDERS
+        data = json.loads(path.read_bytes())
+        data[DM][0].update(repeat="interval", interval_minutes=minutes)
+        path.write_text(json.dumps(data), encoding="utf8")
+        original = path.read_bytes()
+        service = load_plugin_module("plan_service").PlanService
+        event = batch(message(group=None))
+        pid = None
+        for _ in range(2):
+            plugin = instance(reminder_main, source)
+            await plugin.initialize()
+            try:
+                assert selection.selected(source)
+                job = plugin._scheduler.get_job("first")
+                assert job.trigger.interval.total_seconds() == minutes * 60
+                plans = service(plugin)
+                if pid is None:
+                    pid = await plans.create(event, "旧计划", ["first"])
+                task = (await plans.view(event, pid)).tasks[0]
+                assert task.as_payload()["interval_minutes"] == minutes
+                assert task.status == "scheduled"
+                assert path.read_bytes() == original
+            finally:
+                await plugin.terminate()
+
+    asyncio.run(run())

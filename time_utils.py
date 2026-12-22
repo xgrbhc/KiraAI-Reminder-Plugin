@@ -2,10 +2,8 @@
 
 import datetime
 import random
-from typing import List
 
 from core.plugin import logger
-
 
 MAX_RANDOM_REMINDERS = 100
 
@@ -18,9 +16,18 @@ def parse_time_string(time_str: str) -> datetime.datetime:
     return datetime.datetime.strptime(time_str, "%Y-%m-%d %H:%M")
 
 
+def is_stored_interval(minutes: object) -> bool:
+    """Older releases saved numeric minutes including floats. Keep new writes integer-only."""
+    return (
+        isinstance(minutes, (int, float))
+        and not isinstance(minutes, bool)
+        and 0 < minutes < float("inf")
+    )
+
+
 def generate_multiple_random_times(
     start_time: datetime.datetime, end_time: datetime.datetime, count: int
-) -> List[datetime.datetime]:
+) -> list[datetime.datetime]:
     _validate_random_count(count, "random_count")
     first_minute = start_time.replace(second=0, microsecond=0)
     if first_minute < start_time:
