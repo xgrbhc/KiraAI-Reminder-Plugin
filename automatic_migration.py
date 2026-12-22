@@ -97,19 +97,24 @@ def _recover(folder):
     if selection._present(folder / selection.MARKER):
         raise ReminderStorageError("迁移状态与已启用的 SQLite 冲突")
     _check_sidecars(folder)
-    if selection._present(path):
+    try:
         fields = json.loads(
             pending.read_bytes(), object_pairs_hook=offline._unique_object
         )
-        if (
-            not isinstance(fields, dict)
-            or fields.get("version") != 2
-            or fields.get("initial_sha256") != _hash(path.read_bytes())
-        ):
+    except ValueError as error:
+        raise ReminderStorageError("迁移记录损坏，已保留现场") from error
+    raw = dict(offline._read_source(folder))
+    source = selection._hashes(raw, partial=True)
+    imports = selection._hashes({name: raw.get(name, b"{}") for name in offline.FILES})
+    # A crash may precede the database move. Never turn a lost source into an empty store.
+    if not selection.matches_marker(fields, source, imports) or fields["version"] != 2:
+        raise ReminderStorageError("中断后迁移来源已变化，已保留现场")
+    if selection._present(path):
+        if fields["initial_sha256"] != _hash(path.read_bytes()):
             raise ReminderStorageError("未完成的迁移库与记录不符，已保留现场")
         with sql.transaction(path, read_only=True) as db:
             imported = dict(db.execute("SELECT name,sha256 FROM documents"))
-            if not selection.matches_marker(fields, fields.get("source"), imported):
+            if imported != imports:
                 raise ReminderStorageError("未完成的迁移库来源不符，已保留现场")
         path.unlink()
         _sync_folder(folder)
@@ -143,6 +148,8 @@ def _publish(folder, stage, raw):
     archive._write(draft, offline._encode(fields).encode())
     if selection.selected(folder) or selection._present(folder / selection.JSON_ONLY):
         raise ReminderStorageError("迁移期间存储选择发生变化")
+    if dict(offline._read_source(folder)) != raw:
+        raise ReminderStorageError("提交前 JSON 已变化，请使用最新数据")
     draft.rename(pending)
     _sync_folder(folder)
     if os.name == "nt":

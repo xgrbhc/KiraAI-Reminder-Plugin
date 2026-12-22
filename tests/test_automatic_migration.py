@@ -151,7 +151,7 @@ def test_fallback_preserves_writable_json_and_retry_uses_latest(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("damage", [False, True])
+@pytest.mark.parametrize("damage", [None, "database", "source", "source_before_move"])
 def test_restart_between_database_and_marker_publication(
     source, reminder_main, monkeypatch, damage
 ):
@@ -164,7 +164,10 @@ def test_restart_between_database_and_marker_publication(
         def crash(path, target):
             if target == source / selection.MARKER:
                 raise StopNow
-            return rename(path, target)
+            result = rename(path, target)
+            if damage == "source_before_move" and target == source / selection.PENDING:
+                raise StopNow
+            return result
 
         original = dict(offline._read_source(source))
         with monkeypatch.context() as patch:
@@ -173,13 +176,22 @@ def test_restart_between_database_and_marker_publication(
                 await instance(reminder_main, source).initialize()
         assert (source / selection.PENDING).is_file()
         path = source / selection.DATABASE
-        assert path.is_file() and not (source / selection.MARKER).exists()
+        assert path.is_file() == (damage != "source_before_move")
+        assert not (source / selection.MARKER).exists()
         plugin = instance(reminder_main, source)
         if damage:
-            path.write_bytes(b"unknown")
+            if damage == "database":
+                path.write_bytes(b"unknown")
+            else:
+                (source / offline.REMINDERS).rename(source / "displaced")
+                original.pop(offline.REMINDERS)
+            before = {p: p.read_bytes() for p in source.iterdir() if p.is_file()}
             with pytest.raises(auto.ReminderStorageError):
                 await plugin.initialize()
-            assert path.read_bytes() == b"unknown" and plugin._scheduler is None
+            assert plugin._scheduler is None
+            assert before == {
+                p: p.read_bytes() for p in source.iterdir() if p.is_file()
+            }
         else:
             await plugin.initialize()
             try:
