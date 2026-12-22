@@ -1,6 +1,6 @@
 """Read-only plan projections from authorized records and the current scheduler."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
@@ -22,6 +22,13 @@ class TaskView:
     next_run_time: str | None
     pause_reasons: tuple[str, ...]
     is_random: bool
+    interval_minutes: int | None = None
+
+    def as_payload(self):
+        row = asdict(self)
+        if self.interval_minutes is None:
+            del row["interval_minutes"]
+        return row
 
 
 @dataclass(frozen=True)
@@ -110,6 +117,7 @@ def build_view(plan: Plan, sid: str, records: list[dict], scheduler: Any) -> Pla
             record.get("time"),
             record.get("repeat", "none"),
         )
+        interval = record.get("interval_minutes", 30) if repeat == "interval" else None
         task = TaskView(
             key,
             content if isinstance(content, str) else "",
@@ -119,6 +127,7 @@ def build_view(plan: Plan, sid: str, records: list[dict], scheduler: Any) -> Pla
             when.strftime("%Y-%m-%d %H:%M") if when is not None else None,
             reasons,
             bool(record.get("is_random")),
+            interval if type(interval) is int and interval > 0 else None,
         )
         rows.append((when.timestamp() if when is not None else float("inf"), task))
     tasks = tuple(task for _, task in sorted(rows, key=lambda row: row[0]))

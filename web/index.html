@@ -77,7 +77,7 @@
             </div>
             <form v-else-if="plans.draft" class="glass-panel plan-form" id="plan-form" @submit.prevent="planUI.submit" @keydown.esc.prevent="!mutationBusy && (plans.draft = null)">
                 <h3>{{ t('plan_' + plans.draft.action) }}</h3>
-                <label v-if="plans.draft.action === 'create'">{{ t('planName') }}
+                <label v-if="['create','change'].includes(plans.draft.action)">{{ t('planName') }}
                     <input v-model="plans.draft.title" type="text" :disabled="mutationBusy" :placeholder="t('planExample')" required>
                 </label>
                 <strong v-else>{{ plans.draft.title }}</strong>
@@ -115,8 +115,8 @@
                         <p v-if="!group.tasks.length">{{ t('planNoMembers') }}</p>
                         <ol v-else>
                             <li v-for="item in group.tasks" :key="item.job_id" class="plan-line">
-                                <span class="plan-summary">{{ item.content }}<small>{{ item.is_random ? t('randomTask') : item.repeat === 'interval' ? t('planInterval') : formatRepeat(item.repeat) }}<template v-if="item.time !== item.next_run_time"> · {{ item.time }}</template></small></span>
-                                <span :class="item.status === 'scheduled' ? 'plan-time' : 'plan-state'">{{ planUI.status(item) }}</span>
+                                <span class="plan-summary">{{ item.content }}<small>{{ item.is_random ? t('randomTask') : item.repeat === 'interval' && !item.interval_minutes ? t('planInterval') : formatRepeat(item.repeat, item.interval_minutes) }}<template v-if="item.time && item.time !== item.next_run_time"> · {{ t('startTime') }} {{ item.time }}</template></small></span>
+                                <span :class="item.status === 'scheduled' ? 'plan-time' : 'plan-state'"><template v-if="item.status === 'scheduled'">{{ t('nextTime') }} </template>{{ planUI.status(item) }}</span>
                             </li>
                         </ol>
                         <footer class="plan-actions">
@@ -377,8 +377,8 @@
     </div>
 
     <p id="startup-fallback" role="status">正在加载提醒页面；若长时间停留，请检查网络并刷新。<br>Loading reminders; if this persists, check the network and refresh.</p>
-    <script src="./i18n.js?v=da03a4c63073"></script>
-    <script src="./plans.js?v=8d4e90dbfdd5"></script>
+    <script src="./i18n.js?v=1c20114c7b1b"></script>
+    <script src="./plans.js?v=f7e4271677f1"></script>
     <script src="./app.js?v=7a99685495f1"></script>
 </body>
 </html>

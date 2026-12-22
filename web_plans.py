@@ -109,7 +109,7 @@ def _present(scheduler, sid, records, groups, digest):
                 "paused": plan.paused,
                 "owner_type": kind,
                 "owner_id": uid,
-                "tasks": [asdict(task) for task in view.tasks],
+                "tasks": [task.as_payload() for task in view.tasks],
                 "next_run_time": view.next_run_time,
             }
         )
@@ -138,7 +138,10 @@ def _mutate(db, actor, action, payload, records, groups, digest):
         {"title", "job_ids"} if action == "create" else {"plan_id", "revision"}
     )
     if action == "change":
-        expected.add("job_ids")
+        fields = {"job_ids", "title"}.intersection(payload)
+        if not fields or ("title" in fields and not isinstance(payload["title"], str)):
+            raise ValueError
+        expected.update(fields)
     if (
         action not in ("create", "change", "pause", "resume", "dissolve")
         or set(payload) != expected
@@ -177,9 +180,15 @@ def _mutate(db, actor, action, payload, records, groups, digest):
     plan, owner = groups[pid]
     manager = _DashboardPlans(db, actor, owner)
     if action == "change":
-        old, new = set(plan.job_ids), set(ids)
+        old = set(plan.job_ids)
+        new = set(ids) if "job_ids" in payload else old
         manager.change(
-            actor, pid, revision, add=tuple(new - old), remove=tuple(old - new)
+            actor,
+            pid,
+            revision,
+            title=payload.get("title"),
+            add=tuple(new - old),
+            remove=tuple(old - new),
         )
     elif action == "dissolve":
         manager.dissolve(actor, pid, revision)

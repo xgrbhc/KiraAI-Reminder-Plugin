@@ -28,6 +28,20 @@ _FIRE_MAX_RETRIES = 3
 _FIRE_RETRY_DELAY = 5
 
 
+def next_interval_start(
+    anchor: datetime.datetime, minutes: int, now: datetime.datetime
+) -> datetime.datetime:
+    """Return the first strictly future tick on the original elapsed-time grid."""
+    if type(minutes) is not int or minutes <= 0:
+        raise ValueError("间隔分钟数必须是正整数")
+    # Use elapsed time across UTC offset changes, just like IntervalTrigger.
+    start = anchor.astimezone(datetime.timezone.utc)
+    elapsed = now.astimezone(datetime.timezone.utc) - start
+    step = datetime.timedelta(minutes=minutes)
+    ticks = max(0, elapsed // step + 1)
+    return (start + ticks * step).astimezone()
+
+
 def reminder_schedule_info(scheduler: Any, reminder: dict) -> dict:
     """Derive live schedule and overdue display flags without changing storage."""
     if reminder.get("repeat", "none") not in {"daily", "weekly", "monthly", "yearly", "interval"}:
@@ -206,8 +220,7 @@ class ReminderScheduler:
                                   start_date=trigger_time)
         elif repeat == "interval":
             interval_minutes = reminder.get("interval_minutes", 30)
-            now = get_local_now()
-            safe_start = trigger_time if trigger_time > now else now + datetime.timedelta(minutes=interval_minutes)
+            safe_start = next_interval_start(trigger_time, interval_minutes, get_local_now())
             trigger = IntervalTrigger(minutes=interval_minutes, start_date=safe_start)
         else:
             trigger = DateTrigger(run_date=trigger_time)

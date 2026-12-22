@@ -67,6 +67,10 @@ def insert_pauses(db, rows):
     db.executemany("INSERT INTO plan_pauses VALUES (?,?)", rows)
 
 
+class UnchangedTitle(ValueError):
+    """A title-only change must actually rename the plan."""
+
+
 class PlanConflict(ValueError):
     """A stale version or an existing membership requires a fresh selection."""
 
@@ -196,12 +200,39 @@ class PlanPreview:
         if changed.rowcount != 1:
             raise PlanConflict("计划不可用或已更新")
 
-    def change(self, actor: PrincipalContext, plan_id: str, revision: int, *,
-               add: tuple[str, ...] = (), remove: tuple[str, ...] = ()) -> None:
-        if isinstance(remove, str) or not (add or remove) or set(add).intersection(remove):
+    def change(
+        self,
+        actor: PrincipalContext,
+        plan_id: str,
+        revision: int,
+        *,
+        title: str | None = None,
+        add: tuple[str, ...] = (),
+        remove: tuple[str, ...] = (),
+    ) -> bool | None:
+        """Return rename status only when a title was submitted."""
+        if title is not None and (not isinstance(title, str) or not title.strip()):
+            raise ValueError("计划标题不能为空")
+        if (
+            isinstance(remove, str)
+            or not (title or add or remove)
+            or set(add).intersection(remove)
+        ):
             raise ValueError("请选择要加入或移出的不同任务")
         with self._transaction(actor, ReminderOperation.EDIT) as owner:
             self._claim(owner, plan_id, revision)
+            renamed = None
+            if title is not None:
+                name = title.strip()
+                renamed = (
+                    self._db.execute(
+                        "UPDATE plans SET title=? WHERE sid=? AND id=? AND title<>?",
+                        (name, actor.session_id, plan_id, name),
+                    ).rowcount
+                    == 1
+                )
+                if not (renamed or add or remove):
+                    raise UnchangedTitle("标题未改变")
             for job_id in remove:
                 changed = self._db.execute(
                     "DELETE FROM members WHERE sid=? AND plan_id=? AND job_id=?",
@@ -210,6 +241,7 @@ class PlanPreview:
                 if changed.rowcount != 1:
                     raise PlanConflict("子任务不可用或已移出")
             self._attach(actor, plan_id, add)
+            return renamed
 
     def dissolve(self, actor: PrincipalContext, plan_id: str, revision: int) -> None:
         with self._transaction(actor, ReminderOperation.EDIT) as owner:

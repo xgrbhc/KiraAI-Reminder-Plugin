@@ -131,12 +131,16 @@ def test_empty_plan_paused_membership_changes_and_dissolve(running):
     asyncio.run(run())
 
 
-def test_partial_resume_failure_restores_group_and_all_jobs(running, monkeypatch):
+@pytest.mark.parametrize("via_edit", [False, True])
+def test_partial_resume_failure_restores_group_and_all_jobs(
+    running, monkeypatch, via_edit
+):
     async def run():
         async with running(create=True) as plugin:
             user, groups, pid, keys = await personal(plugin)
             await groups.pause(user, pid, 1)
             before = await plugin._storage.load()
+            original_plan = (await groups.view(user, pid)).plan
             scheduler = plugin._scheduler
             original = scheduler.add_job
 
@@ -149,10 +153,14 @@ def test_partial_resume_failure_restores_group_and_all_jobs(running, monkeypatch
             with monkeypatch.context() as patch:
                 patch.setattr(scheduler, "add_job", fail_second)
                 with pytest.raises(RuntimeError, match="调度"):
-                    await groups.resume(user, pid, 2)
+                    if via_edit:
+                        await groups.change(user, pid, 2, title="改名", remove=keys[:2])
+                    else:
+                        await groups.resume(user, pid, 2)
             assert [job.id for job in scheduler.get_jobs()] == [keys[2]]
             assert await plugin._storage.load() == before
             view = await groups.view(user, pid)
+            assert view.plan == original_plan
             assert view.plan.paused and view.plan.revision == 2
             await groups.resume(user, pid, 2)
             assert len(scheduler.get_jobs()) == 3

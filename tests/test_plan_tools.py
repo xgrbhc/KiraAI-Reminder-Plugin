@@ -342,7 +342,10 @@ def test_chat_and_dashboard_share_one_version_and_schedule(running, tmp_path_fac
                 await invoke(MANAGE, action="create", title="答辩", add=[first])
             )["plan_id"]
             old = selection(await page(plugin))
-            await invoke(MANAGE, action="change", plan_id=pid, revision=1, add=[second])
+            changed = await invoke(
+                MANAGE, action="change", plan_id=pid, revision=1, add=[second]
+            )
+            assert json.loads(changed)["renamed"] is False
             rejected(await plugin.api_action_plans("dissolve", old), "conflict")
             await apply(plugin, "pause", selection(await page(plugin)))
             stale = await invoke(MANAGE, action="dissolve", plan_id=pid, revision=2)
@@ -399,5 +402,149 @@ def test_limited_result_and_scheduler_failure(running, monkeypatch):
             assert result.startswith("❌") and "private" not in result
             assert json.loads(await invoke(LIST))["plans"][0]["paused"]
             assert not plugin._scheduler.get_job(job)
+
+    asyncio.run(run())
+
+
+def test_issue_3_interval_resume_summary_and_restart(running, monkeypatch):
+    from datetime import datetime
+
+    scheduler = load_plugin_module("scheduler")
+    now = datetime(2099, 1, 1, 17, 41)
+    monkeypatch.setattr(
+        load_plugin_module("plan_scheduling"), "get_local_now", lambda: now
+    )
+    monkeypatch.setattr(scheduler, "get_local_now", lambda: now)
+    user = batch(message(group=None))
+
+    async def run():
+        nonlocal now
+        async with running(create=True) as plugin:
+            invoke = await tools_for(plugin, user)
+            await invoke(
+                "set_reminder",
+                content="续期",
+                time="2099-01-01 15:39",
+                repeat="interval",
+                interval_minutes=120,
+            )
+            await invoke("set_reminder", content="单次", time="2099-01-01 18:30")
+            await invoke("set_reminder", content="另行暂停", time=LATER)
+            keys = [r["job_id"] for r in (await plugin._storage.load())[user.sid]]
+            await plugin.pause_reminder(user, keys[2])
+            plan = json.loads(
+                await invoke(MANAGE, action="create", title="例行", add=keys)
+            )
+            pid = plan["plan_id"]
+
+            async def details():
+                group = json.loads(await invoke(LIST, plan_id=pid))["plans"][0]
+                return {t["job_id"]: t for t in group["tasks"]}
+
+            before = await details()
+            assert before[keys[0]]["next_run_time"] == "2099-01-01 19:39"
+            assert before[keys[0]]["interval_minutes"] == 120
+            assert "interval_minutes" not in before[keys[1]]
+            await invoke(MANAGE, action="pause", plan_id=pid, revision=1)
+            assert all(t["next_run_time"] is None for t in (await details()).values())
+            now = datetime(2099, 1, 1, 18, 7)
+            result = json.loads(
+                await invoke(MANAGE, action="resume", plan_id=pid, revision=2)
+            )
+            assert result["resumed_count"] == 2 and result["still_paused_count"] == 1
+            assert result["next_run_time"] == "2099-01-01 18:30"
+            assert result["missed_count"] == result["other_count"] == 0
+            assert await details() == before
+            await plugin.pause_reminder(user, keys[0])
+            now = datetime(2099, 1, 1, 18, 22)
+            await plugin.resume_reminder(user, keys[0])
+            assert await details() == before
+            await invoke(MANAGE, action="pause", plan_id=pid, revision=3)
+            now = datetime(2099, 1, 1, 18, 31)
+            result = json.loads(
+                await invoke(MANAGE, action="resume", plan_id=pid, revision=4)
+            )
+            assert result["resumed_count"] == result["still_paused_count"] == 1
+            assert result["missed_count"] == 1 and result["other_count"] == 0
+            assert result["next_run_time"] == "2099-01-01 19:39"
+            plugin.ctx.event_bus.publish.assert_not_awaited()
+        now = datetime(2099, 1, 1, 19, 50)
+        async with running() as plugin:
+            invoke = await tools_for(plugin, user)
+            row = (await details())[keys[0]]
+            assert row["next_run_time"] == "2099-01-01 21:39"
+            assert row["time"] == "2099-01-01 15:39"
+            plugin.ctx.event_bus.publish.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_change_title_and_members_are_atomic_and_errors_are_specific(running):
+    async def run():
+        async with running(create=True) as plugin:
+            event, invoke, first = await seed(plugin)
+            await plugin.set_reminder(event, "第二项", LATER)
+            second = (await plugin._storage.load())[SID][1]["job_id"]
+            pid = json.loads(
+                await invoke(MANAGE, action="create", title="旧", add=[first])
+            )["plan_id"]
+            args = {"action": "change", "plan_id": pid, "revision": 1}
+            for patch, hint in (
+                ({"title": "  "}, "title"),
+                ({"title": " 旧 "}, "相同"),
+                ({"title": "新", "revision": "1"}, "revision"),
+                ({"title": "新", "add": [first], "remove": [first]}, "remove"),
+                ({"title": "新", "add": [second, second]}, "重复"),
+                ({"action": "pause", "title": "新"}, "title"),
+                ({}, "change"),
+            ):
+                result = await invoke(MANAGE, **(args | patch))
+                assert result.startswith("❌") and hint in result
+            other = await tools_for(plugin, batch(message("bob")))
+            assert (await other(MANAGE, **args, title="越权")).startswith("❌")
+            job = plugin._scheduler.get_job(first)
+            result = json.loads(await invoke(MANAGE, **args, title=" 新 "))
+            assert result["renamed"] and result["revision"] == 2
+            assert plugin._scheduler.get_job(first) is job
+            assert (await invoke(MANAGE, **args, title="过时")).startswith("❌")
+            args["revision"] = 2
+            result = json.loads(
+                await invoke(MANAGE, **args, title="终稿", add=[second], remove=[first])
+            )
+            assert result["revision"] == 3 and result["renamed"]
+            assert result["added_count"] == result["removed_count"] == 1
+            plan = json.loads(await invoke(LIST, plan_id=pid))["plans"][0]
+            assert plan["title"] == "终稿" and plan["tasks"][0]["job_id"] == second
+            assert plugin._scheduler.get_job(first) is job
+
+    asyncio.run(run())
+
+
+def test_resume_does_not_expand_read_scope_or_report_failed_write(running, monkeypatch):
+    async def run():
+        async with running(create=True) as plugin:
+            user, invoke, job = await seed(plugin)
+            pid = json.loads(
+                await invoke(MANAGE, action="create", title="计划", add=[job])
+            )["plan_id"]
+            await invoke(MANAGE, action="pause", plan_id=pid, revision=1)
+            filtered = await request_for(
+                plugin, user, "set_reminder", "resume_reminder"
+            )
+            out = await filtered.get(MANAGE).execute(
+                user, action="resume", plan_id=pid, revision=2
+            )
+            assert "next_run_time" not in json.loads(out)
+            await invoke(MANAGE, action="pause", plan_id=pid, revision=3)
+
+            async def fail(*args):
+                raise RuntimeError("private error")
+
+            monkeypatch.setattr(tools.PlanService, "view", fail)
+            out = json.loads(
+                await invoke(MANAGE, action="resume", plan_id=pid, revision=4)
+            )
+            assert out["status"] == "ok" and out["revision"] == 5
+            assert "next_run_time" not in out and plugin._scheduler.get_job(job)
 
     asyncio.run(run())

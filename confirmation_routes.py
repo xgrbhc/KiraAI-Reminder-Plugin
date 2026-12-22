@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from .confirmation import PendingRequests, CheckedReminderStorage, reminder_targets
+from .confirmation import CheckedReminderStorage, PendingRequests, reminder_targets
 from .identity import EventOrigin, PrincipalKind, event_messages
-from .message_sources import CONFIRMATION_REQUIRED, requires_source_selection, inspect_user_message
+from .message_sources import (
+    CONFIRMATION_REQUIRED,
+    inspect_user_message,
+    requires_source_selection,
+)
 from .permissions import ReminderOperation
 from .reminder_service import MutationResult
 from .time_utils import validate_random_count_params
@@ -33,7 +37,9 @@ class ConfirmationRoutes:
         if item.operation == "manage_reminder_plan":
             action = item.params["action"]
             visibility = f"操作 {action}。"
-            if action in {"create", "change"}:
+            if action == "change" and "title" in item.params:
+                visibility += "包含标题修改。"
+            if action == "create" or item.params.get("add") or item.params.get("remove"):
                 visibility += f"加入 {len(item.params.get('add', []))} 项，移出 {len(item.params.get('remove', []))} 项。"
             if action == "dissolve" or item.params.get("remove"):
                 visibility += "移出或解散不删除提醒，解除计划暂停可能恢复调度。"

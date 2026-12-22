@@ -70,11 +70,11 @@ async def _paused_jobs(folder, policy, db=None):
         jobs = {}
         for job in plugin._scheduler.get_jobs():
             sid, reminder = job.args
-            # Existing interval timers anchor to the current time on each restart.
+            when = job.next_run_time.timestamp()
             if reminder.get("repeat") == "interval":
-                when = job.trigger.interval.total_seconds()
-            else:
-                when = job.next_run_time.timestamp()
+                # A tick may pass between restores. Compare the duration and phase.
+                seconds = job.trigger.interval.total_seconds()
+                when = (seconds, when % seconds)
             jobs[job.id] = (sid, reminder, when)
         return jobs
     finally:

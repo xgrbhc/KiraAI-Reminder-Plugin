@@ -299,3 +299,54 @@ def test_json_default_disables_web_plans_without_creating_database(
         assert not list(tmp_path.iterdir())
 
     asyncio.run(run())
+
+
+def test_title_only_edit_preserves_paused_members_and_combined_edit(running):
+    async def run():
+        async with running(create=True) as plugin:
+            user = batch(message(group=None))
+            await plugin.set_reminder(
+                user, "测试", WHEN, repeat="interval", interval_minutes=120
+            )
+            await plugin.set_reminder(user, "另一项", LATER)
+            first, second = [r["job_id"] for r in (await plugin._storage.load())[DM]]
+            base = {"snapshot": (await page(plugin))["snapshot"], "session_id": DM}
+            pid = await apply(
+                plugin, "create", dict(base, job_ids=[first], title="原计划")
+            )
+            await apply(plugin, "pause", selection(await page(plugin)))
+            target = selection(await page(plugin))
+            for invalid in (None, " ", 123, "原计划"):
+                rejected(
+                    await plugin.api_action_plans(
+                        "change", dict(target, title=invalid)
+                    ),
+                    "validation",
+                )
+            await apply(plugin, "change", dict(target, title=" 改名 "))
+            rejected(
+                await plugin.api_action_plans("change", dict(target, title="过时")),
+                "conflict",
+            )
+            current = await page(plugin)
+            (plan,) = current["data"]
+            assert plan["title"] == "改名" and plan["paused"] and plan["revision"] == 3
+            assert (
+                plan["plan_id"] == pid and plan["tasks"][0]["interval_minutes"] == 120
+            )
+            assert plan["tasks"][0][
+                "job_id"
+            ] == first and not plugin._scheduler.get_job(first)
+            await apply(
+                plugin,
+                "change",
+                dict(selection(current), title="新计划", job_ids=[second]),
+            )
+            (plan,) = (await page(plugin))["data"]
+            assert plan["title"] == "新计划" and plan["revision"] == 4
+            assert plan["tasks"][0]["job_id"] == second
+            assert plugin._scheduler.get_job(first) and not plugin._scheduler.get_job(
+                second
+            )
+
+    asyncio.run(run())

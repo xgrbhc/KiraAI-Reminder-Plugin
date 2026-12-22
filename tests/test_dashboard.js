@@ -1036,3 +1036,30 @@ test('a plan suspension or missed date never counts as active', async () => {
     assert.equal(ui.activeCount.value,1)
     assert.equal(ui.pausedCount.value,1)
 })
+
+
+test('plan rename sends only changed fields, preserving membership unless explicitly edited', async () => {
+    const {h, ui, plans, state, page} = planHarness({post: async () => ({status:'ok',plan_id:'p'})})
+    page.data = [{plan_id:'p',owner_id:'alice',owner_type:'user',title:'Goal',revision:4,paused:true,
+        tasks:[{job_id:'a',content:'One',status:'paused',pause_reasons:['plan']}]}]
+    page.available.shift()
+    await h.load()
+    await plans.switchTab(true)
+    plans.begin('change','p')
+    for (const value of ['  ', ' Goal ']) {
+        state.draft.title = value
+        assert(!ui.canSavePlan.value)
+    }
+    state.draft.title = ' New '
+    await plans.submit()
+    assert.deepEqual(h.posts()[0].payload, {
+        session_id:'A:dm:u1',snapshot:'rev1',plan_id:'p',revision:4,title:'New'
+    })
+    plans.begin('change','p')
+    state.draft.title = 'Final'
+    state.draft.keys = []
+    await plans.submit()
+    assert.deepEqual(h.posts()[1].payload, {
+        session_id:'A:dm:u1',snapshot:'rev1',plan_id:'p',revision:4,title:'Final',job_ids:[]
+    })
+})

@@ -8,11 +8,9 @@ from urllib.parse import quote
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
-
 from conftest import attach_delivery
 from test_reminder_service import make_plugin
 from test_scheduler import FakeScheduler
-
 
 SID = "qq:dm:10001"
 CALENDAR_REPEATS = ("daily", "weekly", "monthly", "yearly")
@@ -213,3 +211,22 @@ def test_edit_pause_and_resume_preserve_start_until_time_is_explicitly_changed(r
         finally:
             scheduler.shutdown(wait=False)
     asyncio.run(run())
+
+
+def test_interval_grid_exact_boundary_future_start_and_offset_change():
+    from _loader import load_plugin_module
+
+    next_tick = load_plugin_module("scheduler").next_interval_start
+    anchor = dt.datetime(2026, 12, 22, 15, 39)
+    for now, expected in (
+        (anchor - dt.timedelta(seconds=1), anchor),
+        (anchor, anchor + dt.timedelta(hours=2)),
+        (anchor.replace(hour=18, minute=7, second=19), anchor.replace(hour=19)),
+        (anchor.replace(hour=19, minute=39), anchor.replace(hour=21)),
+        (anchor.replace(hour=19, minute=50), anchor.replace(hour=21)),
+        (anchor.replace(hour=23, minute=59), dt.datetime(2026, 12, 23, 1, 39)),
+    ):
+        assert next_tick(anchor, 120, now).timestamp() == expected.timestamp()
+    start = dt.datetime(2026, 3, 8, 1, 30, tzinfo=dt.timezone(dt.timedelta(hours=-5)))
+    now = dt.datetime(2026, 3, 8, 3, 12, tzinfo=dt.timezone(dt.timedelta(hours=-4)))
+    assert next_tick(start, 60, now) == now.replace(minute=30)

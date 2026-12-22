@@ -169,3 +169,27 @@ def test_pending_group_write_rechecks_task_and_permission(running, change):
             assert (await confirm(plugin, key)).startswith("❌")
 
     asyncio.run(run())
+
+
+def test_mixed_rename_masks_title_and_checks_revision(running):
+    async def run():
+        async with running(create=True) as plugin:
+            _, invoke, job = await seed(plugin)
+            pid = json.loads(
+                await invoke(MANAGE, action="create", title="旧", add=[job])
+            )["plan_id"]
+            key = await mixed_request(
+                plugin, MANAGE, action="change", plan_id=pid, revision=1, title=TITLE
+            )
+            await invoke(
+                MANAGE, action="change", plan_id=pid, revision=1, title="他处修改"
+            )
+            assert (await confirm(plugin, key)).startswith("❌")
+            assert json.loads(await invoke(LIST))["plans"][0]["title"] == "他处修改"
+            key = await mixed_request(
+                plugin, MANAGE, action="change", plan_id=pid, revision=2, title=TITLE
+            )
+            assert json.loads(await confirm(plugin, key))["renamed"]
+            assert json.loads(await invoke(LIST))["plans"][0]["title"] == TITLE
+
+    asyncio.run(run())

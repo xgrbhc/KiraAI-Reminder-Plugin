@@ -1,13 +1,12 @@
 """Request-local, owner-scoped plan tools for the isolated SQLite runtime."""
 
 import json
-from dataclasses import asdict
 
 from core.plugin import logger, on
 
 from .identity import PrincipalKind, event_messages
 from .message_sources import inspect_user_message, requires_source_selection
-from .plan_preview import PlanConflict
+from .plan_preview import PlanConflict, UnchangedTitle
 from .plan_service import PlanService
 from .self_check import CAPABILITY, BaseTool, ToolSet, adapter_self_id
 
@@ -68,6 +67,7 @@ class PlanTool(BaseTool):
         self.lifecycle = plugin._checks()
         self.event = event
         self.actor = plugin._get_principal(event)
+        self.can_list = "list_reminders" in tools and LIST not in tools
         self.schedule_tools = tuple(
             name for name in ("pause_reminder", "resume_reminder") if name in tools
         )
@@ -87,13 +87,18 @@ class PlanTool(BaseTool):
         source = args.pop("source_ref", None)
         if source is not None and (not isinstance(source, str) or not source.strip()):
             return "❌ 请核对本批次的 source_ref。"
-        if not _valid(self.name, args):
-            if self.name == LIST:
-                return "❌ 查询只接受可选的 plan_id 和 source_ref。"
-            return "❌ 请核对计划参数。新建需 title 和已有提醒编号 add，修改已有计划需 plan_id 和整数 revision。"
+        error = _parameter_error(self.name, args)
+        if error:
+            return "❌ " + error
         if self.name == MANAGE:
             # Capture the host's filtered scope before a mixed request can be deferred.
             args["_schedule_tools"] = self.schedule_tools
+            if (
+                args["action"] == "resume"
+                and self.can_list
+                and _eligible(plugin, event, LIST)
+            ):
+                args["_resume_summary"] = True
         return await plugin._confirmation_routes().route(event, self.name, args, source)
 
 
@@ -110,8 +115,8 @@ class ListPlans(PlanTool):
 class ManagePlan(PlanTool):
     name = MANAGE
     description = (
-        "可将同一目标下已有提醒归为计划，单条提醒可独立使用。创建用 title 和 add，其余用 plan_id 和 revision。"
-        "移出或解散保留提醒，解除计划暂停可能恢复调度。"
+        "将已有提醒归为计划，单条提醒可独立使用。create 用 title 和 add，其余需 plan_id 和 revision。"
+        "change 可用 title 改名、add 加入、remove 移出，可组合。移出或解散保留提醒，解除计划暂停可能恢复调度。"
     )
     parameters = {
         "type": "object",
@@ -119,7 +124,7 @@ class ManagePlan(PlanTool):
         "required": ["action"],
         "properties": {
             "action": {"type": "string", "enum": ACTIONS},
-            "title": {"type": "string", "description": "新计划标题"},
+            "title": {"type": "string", "description": "创建或改名时的计划标题"},
             "plan_id": PLAN_ID,
             "revision": {"type": "integer", "description": "计划当前版本"},
             "add": {
@@ -161,43 +166,52 @@ async def configure(plugin, event, request):
     request.tool_set = ToolSet([*tools.tools, *additions])
 
 
-def _valid(name, args):
+def _parameter_error(name, args):
     def text(value):
         return isinstance(value, str) and bool(value.strip())
 
     if name == LIST:
-        return not args or (args.keys() == {"plan_id"} and text(args["plan_id"]))
+        if args and (args.keys() != {"plan_id"} or not text(args["plan_id"])):
+            return "查询只接受非空 plan_id 和 source_ref，均可省略。"
+        return None
     action = args.get("action")
     if action not in ACTIONS:
-        return False
-    add, remove = args.get("add", []), args.get("remove", [])
-    for keys in (add, remove):
-        if (
-            not isinstance(keys, list)
-            or not all(map(text, keys))
-            or len(keys) != len(set(keys))
-        ):
-            return False
-    if action == "create":
-        return (
-            args.keys() == {"action", "title", "add"}
-            and text(args["title"])
-            and bool(add)
-        )
-    required = {"action", "plan_id", "revision"}
-    if (
-        not text(args.get("plan_id"))
-        or type(args.get("revision")) is not int
-        or not 0 < args["revision"] < 2**63 - 1
-    ):
-        return False
+        return "action 请选择 create、change、pause、resume 或 dissolve。"
+    allowed = {"action"}
+    if action != "create":
+        allowed.update(("plan_id", "revision"))
+    if action in ("create", "change"):
+        allowed.update(("title", "add"))
     if action == "change":
-        return (
-            args.keys() <= required | {"add", "remove"}
-            and bool(add or remove)
-            and set(add).isdisjoint(remove)
-        )
-    return args.keys() == required
+        allowed.add("remove")
+    extra = args.keys() - allowed
+    if extra:
+        # Never echo arbitrary model input into the next request.
+        known = sorted(extra.intersection(ManagePlan.parameters["properties"]))
+        return f"{action} 不接受 {'、'.join(known) or '未定义字段'}，请移除多余参数。"
+    if action != "create":
+        if not text(args.get("plan_id")):
+            return "请填写非空的 plan_id，可用 list_reminder_plans 查询。"
+        revision = args.get("revision")
+        if type(revision) is not int or not 0 < revision < 2**63 - 1:
+            return "revision 需填写当前计划的正整数版本号，请勿加引号。"
+    if (action == "create" or "title" in args) and not text(args.get("title")):
+        return "title 需为非空计划标题。"
+    for field in ("add", "remove"):
+        keys = args.get(field, [])
+        if not isinstance(keys, list) or not all(map(text, keys)):
+            return f"{field} 需为完整 job_id 的字符串数组。"
+        if len(keys) != len(set(keys)):
+            return f"{field} 中的 job_id 不能重复。"
+    add, remove = args.get("add", []), args.get("remove", [])
+    if action == "create" and not add:
+        return "create 需要在 add 中提供至少一个已有提醒的完整 job_id。"
+    if action == "change":
+        if not ("title" in args or add or remove):
+            return "change 需提供新 title、非空 add 或非空 remove，至少一项。"
+        if not set(add).isdisjoint(remove):
+            return "同一 job_id 不能同时出现在 add 和 remove 中。"
+    return None
 
 
 def _summary(plan):
@@ -215,7 +229,7 @@ async def _list(service, event, plan_id):
         view = await service.view(event, plan_id)
         info = _summary(view.plan)
         rows = info["tasks"] = [
-            {**asdict(task), "content": task.content[:160]} for task in view.tasks
+            {**task.as_payload(), "content": task.content[:160]} for task in view.tasks
         ]
         info["next_run_time"] = view.next_run_time
         plans = [info]
@@ -259,28 +273,62 @@ async def execute(plugin, event, name, params, targets):
     if name == LIST:
         return await _list(service, event, params.get("plan_id"))
     action = params["action"]
+    summary = {}
     if action == "create":
         pid = await service.create(event, params["title"], params["add"])
         revision = 1
+        summary["added_count"] = len(params["add"])
     else:
         pid, previous = params["plan_id"], params["revision"]
         if action == "change":
-            await service.change(
-                event,
-                pid,
-                previous,
-                add=params.get("add", []),
-                remove=params.get("remove", []),
+            add, remove = params.get("add", []), params.get("remove", [])
+            renamed = await service.change(
+                event, pid, previous, title=params.get("title"), add=add, remove=remove
+            )
+            summary.update(
+                renamed=bool(renamed), added_count=len(add), removed_count=len(remove)
             )
         elif action in ("pause", "resume", "dissolve"):
             await getattr(service, action)(event, pid, previous)
         else:
             raise ValueError
         revision = None if action == "dissolve" else previous + 1
+        if action == "resume" and params.get("_resume_summary"):
+            summary = await _resume_summary(plugin, event, lifecycle, pid, revision)
     return json.dumps(
-        {"action": action, "plan_id": pid, "revision": revision, "status": "ok"},
+        {
+            "action": action,
+            "plan_id": pid,
+            "revision": revision,
+            "status": "ok",
+            **summary,
+        },
         ensure_ascii=False,
     )
+
+
+async def _resume_summary(plugin, event, lifecycle, pid, revision):
+    # The write has committed. A stale or unavailable read must not imply a failed write.
+    def permitted():
+        return lifecycle is plugin._checks() and _eligible(plugin, event, LIST)
+
+    try:
+        view = await PlanService(plugin, guard=permitted).view(event, pid)
+        if view.plan.revision != revision or view.plan.paused or not permitted():
+            return {}
+        states = [task.status for task in view.tasks]
+        return {
+            "resumed_count": states.count("scheduled"),
+            "still_paused_count": states.count("paused"),
+            "missed_count": states.count("missed"),
+            "other_count": sum(
+                s not in ("scheduled", "paused", "missed") for s in states
+            ),
+            "next_run_time": view.next_run_time,
+        }
+    except Exception as error:
+        logger.debug("[Reminder] Resume summary unavailable: %s", type(error).__name__)
+        return {}
 
 
 async def safe_call(operation):
@@ -288,6 +336,8 @@ async def safe_call(operation):
         return await operation
     except PermissionError:
         return "❌ 当前来源、归属或授权不允许此计划操作。"
+    except UnchangedTitle:
+        return "❌ title 与原标题相同，计划未变更。需要调整成员时请提供 add 或 remove。"
     except PlanConflict:
         return "❌ 计划或子任务不可用、已有归属或已变化，请重新查询后核对。"
     except Exception as error:

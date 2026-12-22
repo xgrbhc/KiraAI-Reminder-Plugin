@@ -30,6 +30,8 @@ def test_plans_in_chromium(running, locale, width, tmp_path):
                 user,
                 "模拟答辩" if chinese else "Practice presentation",
                 "2099-06-09 14:00",
+                repeat="interval",
+                interval_minutes=120,
             )
 
             async def get(path):
@@ -93,9 +95,24 @@ def test_plans_in_chromium(running, locale, width, tmp_path):
             await card.locator(".is-paused").wait_for()
             assert len(plugin._scheduler.get_jobs()) == 1
             await actions.first.click()
+            title = page.locator("#plan-form input[type=text]")
+            await title.fill("  ")
+            assert await submit.is_disabled()
+            renamed = "论文答辩" if chinese else "Final defense"
+            await title.fill(renamed)
+            await submit.click()
+            await card.get_by_text(renamed, exact=True).wait_for()
+            assert await card.locator("li").count() == 2
+            assert len(plugin._scheduler.get_jobs()) == 1
+            await actions.first.click()
+            await title.fill(renamed + " II")
             await boxes.last.check()
             await submit.click()
             await card.locator("li").nth(2).wait_for()
+            await card.get_by_text(renamed + " II", exact=True).wait_for()
+            timing = await card.inner_text()
+            assert ("每隔 120 分钟" if chinese else "Every 120 minutes") in timing
+            assert ("开始" if chinese else "Starts") + " 2099-06-09 14:00" in timing
             assert not plugin._scheduler.get_jobs()
             await actions.nth(1).click()
             await submit.click()

@@ -113,7 +113,7 @@ def test_rollback_keeps_old_version_and_members_on_late_error(case):
     with preview.open_preview(case.workspace, case.authorize) as plans:
         pid = plans.create(case.user, "答辩", case.jobs[:2])
         with pytest.raises(PermissionError):
-            plans.change(case.user, pid, 1, remove=case.jobs[:1], add=case.jobs[2:5])
+            plans.change(case.user, pid, 1, title='回滚', remove=case.jobs[:1], add=case.jobs[2:5])
         with pytest.raises(preview.PlanConflict):
             plans.create(case.user, "冲突", case.jobs[2:4] + case.jobs[:1])
         assert plans.list_plans(case.user) == [preview.Plan(pid, "答辩", 1, case.jobs[:2])]

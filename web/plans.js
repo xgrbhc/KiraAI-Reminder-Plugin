@@ -76,13 +76,16 @@ window.createReminderPlans = function ({ t, readApi, writeApi, actionsDisabled, 
         const first = s.available.find(row => row.job_id === s.draft?.keys[0])
         return s.draft?.action === 'create' && !!first && !sameOwner(first, item)
     }
+    const membersChanged = (draft, group) => draft.keys.length !== group.tasks.length
+        || group.tasks.some(row => !draft.keys.includes(row.job_id))
     const canSave = Vue.computed(() => {
         const draft = state.value.draft
         if (!ready() || !draft) return false
         if (draft.action === 'create') return !!draft.title.trim() && draft.keys.length > 0
         const group = groupById(draft.id)
-        return !!group && (draft.action !== 'change' || draft.keys.length !== group.tasks.length
-            || group.tasks.some(row => !draft.keys.includes(row.job_id)))
+        if (!group || draft.action !== 'change') return !!group
+        const title = draft.title.trim()
+        return !!title && (title !== group.title || membersChanged(draft, group))
     })
     const submit = async () => {
         if (!canSave.value) return
@@ -91,9 +94,16 @@ window.createReminderPlans = function ({ t, readApi, writeApi, actionsDisabled, 
         const sid = loadedSessionId.value
         const seq = generation
         const payload = { session_id: sid, snapshot: s.snapshot }
-        if (action === 'create') payload.title = title.trim()
-        else Object.assign(payload, { plan_id: id, revision: groupById(id).revision })
-        if (['create', 'change'].includes(action)) payload.job_ids = [...keys]
+        if (action === 'create') {
+            Object.assign(payload, { title: title.trim(), job_ids: [...keys] })
+        } else {
+            const group = groupById(id)
+            Object.assign(payload, { plan_id: id, revision: group.revision })
+            if (action === 'change') {
+                if (title.trim() !== group.title) payload.title = title.trim()
+                if (membersChanged(s.draft, group)) payload.job_ids = [...keys]
+            }
+        }
         mutationBusy.value = true
         try {
             const result = await writeApi('plans/' + action, payload)

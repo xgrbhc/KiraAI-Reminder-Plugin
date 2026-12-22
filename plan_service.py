@@ -173,13 +173,13 @@ class PlanService:
             lambda plans, actor: plans.create(actor, title, jobs),
         )
 
-    async def change(self, event, plan_id, revision, *, add=(), remove=()):
+    async def change(self, event, plan_id, revision, *, title=None, add=(), remove=()):
         added, removed = _job_ids(add), _job_ids(remove)
         return await self._run(
             event,
             ReminderOperation.EDIT,
             lambda plans, actor: plans.change(
-                actor, plan_id, revision, add=added, remove=removed
+                actor, plan_id, revision, title=title, add=added, remove=removed
             ),
         )
 
