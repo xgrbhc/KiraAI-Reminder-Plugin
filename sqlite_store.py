@@ -1,4 +1,4 @@
-"""Opt-in async storage for a single plugin instance. No automatic JSON migration."""
+"""Async storage and exclusive scheduling for a single plugin instance."""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ class Conflict(ReminderStorageError):
     """The selected snapshot has been superseded or scheduling is unresolved."""
 
 
-def _lock_file(path):
+def _lock_file(path, *, creating=False):
     # Keep a stable sidecar inode. The OS releases the lock even on process exit.
-    if path.stat().st_nlink != 1:
+    if not creating and path.stat().st_nlink != 1:
         raise Conflict("数据库存在硬链接，不能保证单实例调度")
     handle = path.with_name(path.name + ".scheduler.lock").open("a+b")
     try:
@@ -108,6 +108,10 @@ class SQLiteStore:
                 raise Conflict("请先停用当前调度器")
             self._closed = True
 
+    @property
+    def closed(self):
+        return self._closed
+
     def _acquire(self):
         self._lease = _lock_file(self.path)
 
@@ -115,6 +119,12 @@ class SQLiteStore:
         if self._lease is not None:
             self._lease.close()
             self._lease = None
+
+    def adopt_published_path(self, path, lease):
+        """Transfer the staging store to the already reserved live scheduler lease."""
+        self._release()
+        self.path = path
+        self._lease = lease
 
     async def claim_scheduler(self, owner):
         """Acquire before migrations, keeping the lease across health restarts."""

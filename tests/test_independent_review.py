@@ -90,7 +90,7 @@ def test_timeout_does_not_depend_on_another_user_request(plugin, reminder_main, 
 @pytest.mark.parametrize("cause", ["deleted", "received", "unknown"])
 def test_legacy_followup_recovery_uses_surviving_evidence(plugin, cause):
     async def run():
-        coordinator, _, _, record = await new_followup(plugin)
+        _, _, _, record = await new_followup(plugin)
         async with plugin._autonomy_storage.modify() as state:
             intent = state["sessions"][SID]["intents"][0]
             intent.pop("managed_followup_id")
@@ -105,7 +105,7 @@ def test_legacy_followup_recovery_uses_surviving_evidence(plugin, cause):
             if cause == "deleted":
                 result = await plugin.api_action_reminders("delete", {"session_id": SID, "job_id": record["job_id"]})
                 assert result["status"] == "ok"
-            await coordinator.followup_due_job()
+            await plugin._autonomy_coordinator().followup_due_job()
             assert plugin._publish_immediate_notice.await_count == int(cause == "unknown")
         finally:
             await plugin.terminate()
@@ -248,22 +248,31 @@ def test_invalid_tool_fields_never_reach_storage(plugin, change):
     asyncio.run(run())
 
 
-def test_legacy_link_requires_matching_intent_and_preserves_backup(plugin):
+@pytest.mark.parametrize("keep_json", [False, True])
+def test_legacy_link_requires_matching_intent_and_preserves_backup(plugin, keep_json):
     async def run():
         _, _, _, record = await new_followup(plugin)
         async with plugin._autonomy_storage.modify() as state:
             intents = state["sessions"][SID]["intents"]
             intents[0].pop("managed_followup_id")
             intents.append(dict(intents[0], id="unrelated"))
-        original = plugin._autonomy_storage.path.read_bytes()
+        path = plugin._autonomy_storage.path
+        original = path.read_bytes()
+        if keep_json:
+            path.with_name("json-only").touch()
         for _ in range(2):
             await plugin.initialize()
-            await plugin.terminate()
-        backup = plugin._autonomy_storage.path.with_name("autonomous_state.pre-managed-followups.backup.json")
+            try:
+                linked, unrelated = (await plugin._autonomy_storage.load())["sessions"][SID]["intents"]
+                assert linked["managed_followup_id"] == record["job_id"]
+                assert "managed_followup_id" not in unrelated
+            finally:
+                await plugin.terminate()
+        if keep_json:
+            backup = path.with_name("autonomous_state.pre-managed-followups.backup.json")
+        else:
+            backup, = path.parent.glob("migration-backups/auto-*/autonomous_state.json")
         assert backup.read_bytes() == original
-        linked, unrelated = (await plugin._autonomy_storage.load())["sessions"][SID]["intents"]
-        assert linked["managed_followup_id"] == record["job_id"]
-        assert "managed_followup_id" not in unrelated
     asyncio.run(run())
 
 

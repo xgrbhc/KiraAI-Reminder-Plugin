@@ -71,7 +71,10 @@ async def exercise():
     for phase in ("load", "config", "reload"):
         plugin = manager.get_plugin_inst(pid)
         assert plugin and plugin._scheduler.running
-        assert plugin._storage.path == get_data_path() / "plugin_data" / pid / "reminders.json"
+        folder = get_data_path() / "plugin_data" / pid
+        assert plugin._storage.backend.path == (folder / "reminders.sqlite3").resolve()
+        assert (folder / "sqlite-active.json").is_file()
+        assert not (folder / "reminders.json").exists()
         comp = manager.get_plugin_components()[pid]
         assert len(registered_names()) == len(comp.tools) == 19
         assert set(registered_names()) == set(comp.tools)
@@ -115,35 +118,35 @@ async def exercise():
                 await deliver_one(plugin, sid)
                 if VERSION == "v3.5.0":
                     await exercise_local_tool(plugin, sid)
-                    await exercise_cutover(manager, pid, plugin, sid)
+                    await exercise_sqlite_reload(manager, pid, plugin, sid)
                 await manager.terminate(pid)
         assert old_task.done() and not old_scheduler.running
     assert not registered_names()
     print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
 
 
-async def exercise_cutover(manager, pid, plugin, sid):
-    """Reproduce the disabled reload path used during a single-plugin cutover."""
+async def exercise_sqlite_reload(manager, pid, plugin, sid):
+    """Disabled reload must not rebuild a migrated store from frozen JSON."""
     from core.plugin.handlers import EventType, event_handler_reg
     from core.provider import LLMRequest
     from core.tag import TagSet
     from _events import batch, message
 
     selection = load_plugin_module("storage_selection")
-    folder = plugin._storage.path.parent
+    folder = plugin._storage.backend.path.parent
+    marker = (folder / selection.MARKER).read_bytes()
     await plugin._autonomy_storage.save(await plugin._autonomy_storage.load())
     await manager.set_plugin_enabled(pid, False)
     assert not manager.get_plugin_inst(pid) and not plugin._scheduler.running
     await manager.reload(pid)
     assert not manager.get_plugin_inst(pid) and not manager.is_plugin_enabled(pid)
-    snapshot = folder.parent / "trial"
-    selection.offline.rehearse(folder, snapshot, require_all=True)
-    await selection.activate(folder, snapshot, folder.parent / "initial")
     await manager.set_plugin_enabled(pid, True)
     for phase in ("enable", "reload"):
         active = manager.get_plugin_inst(pid)
         assert active and active._scheduler.running
         assert active._storage.backend.path == (folder / selection.DATABASE).resolve()
+        assert (folder / selection.MARKER).read_bytes() == marker
+        assert (await active._storage.load())[sid][0]["owner_id"] == "bot:Test:bot"
         assert (await active.api_get_reminders(sid))["plans_enabled"]
         assert (await active.api_get_plans(sid))["status"] == "ok"
         request = LLMRequest(tool_set=active.ctx.tool_mgr.build_tool_set())
@@ -156,7 +159,7 @@ async def exercise_cutover(manager, pid, plugin, sid):
         if phase == "enable":
             await manager.reload(pid)
             assert not active._scheduler.running
-    print("Disabled reload, SQLite activation, request-local tools and SQLite reload passed")
+    print("Disabled reload, automatic SQLite activation, request-local tools and SQLite reload passed")
 
 
 async def exercise_local_tool(plugin, sid):
@@ -177,7 +180,7 @@ async def exercise_local_tool(plugin, sid):
     tool = request.tool_set.get("schedule_self_check")
     assert tool and not event.is_stopped
     for name in ("list_reminder_plans", "manage_reminder_plan"):
-        assert name not in request.tool_set and name not in plugin.ctx.tool_mgr.tool_set
+        assert name in request.tool_set and name not in plugin.ctx.tool_mgr.tool_set
     assert "schedule_self_check" not in plugin.ctx.tool_mgr.tool_set
     assert "已安排" in await tool.execute(event, time="2099-01-01 08:00", note="offline")
     (item,) = (await plugin._storage.load())[sid]

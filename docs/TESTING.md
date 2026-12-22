@@ -13,7 +13,7 @@
 | --- | --- |
 | `access`、`autonomy` | 群聊来源与权限、自主意图与回看 |
 | `reminders`、`delivery` | 提醒与随机时间、调度与回执 |
-| `plans`、`storage`、`config` | 计划与工具、存储与恢复、配置与提示契约 |
+| `plans`、`storage`、`config` | 计划与工具、[自动迁移](../tests/test_automatic_migration.py)与存储恢复、配置与提示契约 |
 | `python` | 全部 `test_*.py` 及单独列入的 `audit_probes.py`，不含浏览器 |
 | `web`、`host`、`browser` | Node 测试和资源指纹、宿主生命周期、中英文 Chromium 交互 |
 

@@ -99,6 +99,7 @@ def restore(source, target, *, fallback=False):
         guard = target / selection.MARKER
         archive._write(guard, b"pending")
         _write_json(target, frozen)
+        archive._write(target / selection.JSON_ONLY, b"manual JSON fallback\n")
         guard.unlink()
         return dict(result, backend="json", plans_restored=0)
 
