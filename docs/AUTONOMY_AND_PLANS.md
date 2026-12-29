@@ -36,7 +36,7 @@ AI 若只想稍后再关注一件事，可用[自有回看](SELF_CHECK.md)。无
 
 **间隔任务的恢复规则（v2.6.2）**　单项恢复、计划恢复、移出暂停计划、插件重载和重启都沿用同一节奏。比如 15:39 开始、每隔 120 分钟，18:07 恢复后下次是 19:39。恰好 19:39 恢复或 19:50 重启，下次均为 21:39。跳过期间的触发点，不补发。旧版在开始时间已过时从恢复时刻重新起算，升级后首次重排会回到记录中 `time` 和 `interval_minutes` 确定的节奏，可能与旧版页面最后显示的下次时间不同。
 
-测试见[分组与身份](../tests/test_plan_service.py)、[实时视图](../tests/test_plan_view.py)和[整组调度](../tests/test_plan_scheduling.py)。这些验证覆盖内部服务，尚未连接真实模型和平台。
+当前回归见[计划调度与并发](../tests/test_plans.py)和[管理页操作](../tests/test_integration.py)。历史验证见[分组与身份](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_service.py)、[实时视图](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_view.py)和[整组调度](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_scheduling.py)。这些验证覆盖内部服务，尚未连接真实模型和平台。
 
 ### 管理页隔离验证
 
@@ -76,4 +76,4 @@ AI 若只想稍后再关注一件事，可用[自有回看](SELF_CHECK.md)。无
 
 **上下文**　此前没有这两个定义。按 UTF-8 紧凑 JSON 序列化宿主函数定义数组，单独查询为 456 字节，v2.6.2 单独管理为 1,027 字节，合计 1,482 字节，比 v2.6.1 增加 71 字节。JSON 回退模式增量为零。没有额外的系统消息、每轮计划表、历史写入逻辑或缓存改动。工具选择、输入和缓存命中可能变化，实际指标待测。查询结果可能进入会话记忆，标题限 120 字符，任务正文限 160 字符，总长不超过 8,192 字符。超长行列截断时标记 `truncated` 和原条数 `total`。不返回动作正文、原始回执或单独的所有者字段，历史任务编号自身可能含会话标识。
 
-测试见[宿主工具与调度](../tests/test_plan_tools.py)和[多人来源与确认](../tests/test_plan_tool_sources.py)。交叉用例从聊天建组和追加任务，拒绝旧管理页快照，再从管理页接口暂停，拒绝旧聊天版本。重启后两端同时恢复，只有一方成功，版本只加一次。JSON 回退副本将两项计划暂停保留为手动暂停，计划关系保存在完整备份中。
+历史验证见[宿主工具与调度](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_tools.py)和[多人来源与确认](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_tool_sources.py)。交叉用例从聊天建组和追加任务，拒绝旧管理页快照，再从管理页接口暂停，拒绝旧聊天版本。重启后两端同时恢复，只有一方成功，版本只加一次。JSON 回退副本将两项计划暂停保留为手动暂停，计划关系保存在完整备份中。

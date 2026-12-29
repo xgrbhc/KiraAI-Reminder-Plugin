@@ -129,16 +129,13 @@ KiraAI/
                 │    ├── style.css
                 │    └── vendor/       # Bundled JS, CSS, fonts and licenses
                 └── tests/
-                     ├── test_contracts.py
-                     ├── test_reminder_service.py
-                     ├── test_scheduler.py
-                     ├── test_delivery.py
+                     ├── run.py
+                     ├── test_reminders.py
+                     ├── test_action_turns.py
                      ├── test_autonomy.py
-                     ├── test_identity_permissions.py
-                     ├── test_adapter_identity.py
-                     ├── test_message_sources.py
-                     ├── test_confirmation.py
-                     └── test_storage_migration.py
+                     ├── test_plans.py
+                     ├── test_storage.py
+                     └── test_integration.py
 ```
 
 ### 2. 参数选配 (schema.json)
@@ -294,7 +291,7 @@ Vue、Tailwind 样式、Font Awesome 图标和 Outfit 字体已固定版本并�
 
 ## 🤝 参与贡献
 
-在插件目录运行 `python tests/run.py` 做快速检查，修改计划可选 `python tests/run.py plans`，发布前用 `python tests/run.py full`。依赖、专项范围和故障排查见[分层回归](docs/TESTING.md)。
+在插件目录运行 `python tests/run.py` 执行 [20 项核心回归](docs/TESTING.md)，包含宿主加载与浏览器交互。只检查后端可用 `python tests/run.py quick`。
 
 管理页调试可用 `python tests/dashboard_server.py --port 0`。它只在本机监听，使用内存测试数据和模拟接口，不连接 KiraAI 或 LLM。按 Ctrl+C 停止测试服务器。
 

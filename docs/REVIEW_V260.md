@@ -16,7 +16,7 @@
 | P2 | Git 自动换行开启时，归档中的 `web/plans.js` 与页面指纹不符 | 固定资源字节并新增[归档检查](../tests/check_release.py)，两种换行设置下 8 个指纹均匹配 |
 | P3 | 宿主 Ruff 规则检查插件源码目录有历史告警 | 本轮变更的 5 个 Python 文件通过显式 `ruff check`。用同一宿主配置检查两份干净归档，基线及候选均有 130 条告警、21 个文件待格式化。宿主默认排除 tests。另行处理存量问题 |
 
-回归用例见[自主调度](../tests/test_autonomy.py)和[备份恢复](../tests/test_reminder_backup.py)。本轮未更改提示词、工具说明、权限默认值或缓存策略。
+回归用例见[自主调度](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_autonomy.py)和[备份恢复](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_reminder_backup.py)。本轮未更改提示词、工具说明、权限默认值或缓存策略。
 
 ## 验证记录
 

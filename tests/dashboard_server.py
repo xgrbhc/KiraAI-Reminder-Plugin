@@ -5,13 +5,12 @@ This server binds only loopback and never calls KiraAI or an LLM.
 """
 
 import argparse
+import mimetypes
+import re
 from html import escape
 from http.server import BaseHTTPRequestHandler, HTTPServer
-import mimetypes
 from pathlib import Path
-import re
 from urllib.parse import unquote, urlsplit
-
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 PARENT = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -154,33 +153,53 @@ class Handler(BaseHTTPRequestHandler):
             body, content_type = PARENT, "text/html"
             query = urlsplit(self.path).query
             if query:
-                body = body.replace('src="/dashboard/index.html"',
-                                    f'src="/dashboard/index.html?{escape(query, quote=True)}"')
+                body = body.replace(
+                    'src="/dashboard/index.html"',
+                    f'src="/dashboard/index.html?{escape(query, quote=True)}"',
+                )
         elif route == "/dashboard/test-bridge.js":
             body, content_type = BRIDGE, "text/javascript"
         elif route == "/style-probe":
             # Reuse the production stylesheet order instead of maintaining a copy.
-            links = re.findall(r'<link rel="stylesheet" href="[^"]+">', (WEB / "index.html").read_text(encoding="utf-8"))
-            body = (Path(__file__).parent / "style_probe.html").read_text(encoding="utf-8")
+            links = re.findall(
+                r'<link rel="stylesheet" href="[^"]+">',
+                (WEB / "index.html").read_text(encoding="utf-8"),
+            )
+            body = (Path(__file__).parent / "style_probe.html").read_text(
+                encoding="utf-8"
+            )
             body = body.replace("<!-- DASHBOARD_STYLES -->", "\n".join(links))
             content_type = "text/html"
         elif route.startswith("/dashboard/"):
             name = unquote(route.removeprefix("/dashboard/"))
             target = (WEB / name).resolve()
-            core_file = name in {"index.html", "app.js", "plans.js", "i18n.js", "style.css"}
-            vendor_file = (
-                target.is_relative_to((WEB / "vendor").resolve())
-                and target.suffix in {".js", ".css", ".woff", ".woff2", ".ttf"}
-            )
-            if not target.is_file() or not target.is_relative_to(WEB.resolve()) or not (core_file or vendor_file):
+            core_file = name in {
+                "index.html",
+                "app.js",
+                "plans.js",
+                "i18n.js",
+                "style.css",
+            }
+            vendor_file = target.is_relative_to(
+                (WEB / "vendor").resolve()
+            ) and target.suffix in {".js", ".css", ".woff", ".woff2", ".ttf"}
+            if (
+                not target.is_file()
+                or not target.is_relative_to(WEB.resolve())
+                or not (core_file or vendor_file)
+            ):
                 self.send_error(404)
                 return
             body = target.read_bytes()
-            content_type = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            content_type = (
+                mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            )
             if name == "index.html":
                 content_type = "text/html"
-                body = body.decode("utf-8").replace('<script src="./i18n.js',
-                                                  '<script src="./test-bridge.js"></script><script src="./i18n.js')
+                body = body.decode("utf-8").replace(
+                    '<script src="./i18n.js',
+                    '<script src="./test-bridge.js"></script><script src="./i18n.js',
+                )
         else:
             self.send_error(404)
             return
@@ -188,7 +207,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         # Only this isolated preview blocks external resources; host policy is unchanged.
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'",
+        )
         self.end_headers()
         self.wfile.write(body.encode("utf-8") if isinstance(body, str) else body)
 

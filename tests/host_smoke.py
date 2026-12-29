@@ -10,9 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from fastapi import FastAPI
-
 from _loader import PLUGIN_DIR, load_plugin_module
+from fastapi import FastAPI
 
 
 async def deliver_one(plugin, sid):
@@ -20,15 +19,26 @@ async def deliver_one(plugin, sid):
     from core.provider import LLMRequest, LLMResponse
 
     events = asyncio.Queue()
-    adapter = SimpleNamespace(info=SimpleNamespace(name="Test"), config={"self_id": "bot"},
-                              supported_elements=[], message_types=[])
-    plugin.ctx.adapter_mgr = SimpleNamespace(get_adapter=lambda name: adapter if name == "Test" else None)
+    adapter = SimpleNamespace(
+        info=SimpleNamespace(name="Test"),
+        config={"self_id": "bot"},
+        supported_elements=[],
+        message_types=[],
+    )
+    plugin.ctx.adapter_mgr = SimpleNamespace(
+        get_adapter=lambda name: adapter if name == "Test" else None
+    )
     plugin.ctx.event_bus = SimpleNamespace(publish=events.put)
     async with plugin._storage.modify() as data:
         record = data[sid][0]
         record["time"] = "2000-01-01 10:00"
-    plugin._scheduler.add_job(plugin._fire_reminder, "date", args=[sid, record],
-                              id=record["job_id"], replace_existing=True)
+    plugin._scheduler.add_job(
+        plugin._fire_reminder,
+        "date",
+        args=[sid, record],
+        id=record["job_id"],
+        replace_existing=True,
+    )
     event = await asyncio.wait_for(events.get(), timeout=5)
     assert event.session.sid == sid and event.message.is_notice
     await plugin.enforce_autonomy_tool_policy(event, LLMRequest())
@@ -36,12 +46,19 @@ async def deliver_one(plugin, sid):
     await plugin.acknowledge_delivery(event, LLMResponse(""))
     assert (await plugin._storage.load())[sid] == []
     receipts = (await plugin._delivery_storage.load())[sid]
-    assert any(r["job_id"] == record["job_id"] and r["status"] == "llm_received" for r in receipts)
+    assert any(
+        r["job_id"] == record["job_id"] and r["status"] == "llm_received"
+        for r in receipts
+    )
     if record.get("action"):
         assert plugin._actions().get(event).acknowledged
         if hasattr(plugin, "guard_autonomy_call"):
             blocked = []
-            ctx = SimpleNamespace(event=event, tool=SimpleNamespace(name="session_send"), set_result=blocked.append)
+            ctx = SimpleNamespace(
+                event=event,
+                tool=SimpleNamespace(name="session_send"),
+                set_result=blocked.append,
+            )
             await plugin.guard_autonomy_call(ctx)
             assert not blocked
         if hasattr(plugin, "finish_action_turn"):
@@ -58,6 +75,7 @@ async def exercise():
     ctx.config = {}
     if hasattr(ctx, "tool_mgr"):
         from core.agent.func_tool_manager import FuncToolManager
+
         ctx.tool_mgr = FuncToolManager()
 
         def registered_names():
@@ -74,7 +92,13 @@ async def exercise():
     manager.set_web_app(app)
     pid = "reminder_plugin"
     root = get_data_path() / "plugins" / pid
-    shutil.copytree(PLUGIN_DIR, root, ignore=shutil.ignore_patterns(".git", ".venv", "venv", "node_modules", ".npm-cache", "__pycache__"))
+    shutil.copytree(
+        PLUGIN_DIR,
+        root,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", "venv", "node_modules", ".npm-cache", "__pycache__"
+        ),
+    )
     assert await manager.load_plugin_from_dir(root, auto_install=False) == pid
     try:
         await exercise_loaded(manager, pid, app, registered_names)
@@ -101,50 +125,107 @@ async def exercise_loaded(manager, pid, app, registered_names):
         comp = manager.get_plugin_components()[pid]
         assert len(registered_names()) == len(comp.tools) == 19
         assert set(registered_names()) == set(comp.tools)
-        assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call")) + int(hasattr(on, "final_result"))
+        assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call")) + int(
+            hasattr(on, "final_result")
+        )
         assert len(comp.pages) == 1 and len(comp.api_routes) == 8
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
             response = await client.get(f"/api/plugin/{pid}/sessions")
             assert response.status_code == 401, response
-            assert (await client.get(f"/api/plugin/{pid}/plans/{sid}")).status_code == 401
-            assert (await client.post(f"/api/plugin/{pid}/plans/create", json={})).status_code == 401
+            assert (
+                await client.get(f"/api/plugin/{pid}/plans/{sid}")
+            ).status_code == 401
+            assert (
+                await client.post(f"/api/plugin/{pid}/plans/create", json={})
+            ).status_code == 401
         old_scheduler = plugin._scheduler
         old_task = plugin._health_task
         if phase == "load":
-            assert plugin.config.group_create_policy == plugin.config.action_policy == "all"
-            assert plugin.config.autonomy_enabled and plugin.config.autonomy_mode == "trusted_admin"
-            assert plugin.config.random_check_enabled and plugin.config.random_check_daily_count == 4
-            assert not plugin.config.allowed_sessions and not plugin._scheduler.get_jobs()
-            await plugin._storage.save({sid: [{
-                "time": "2099-01-01 10:00", "creator_id": "alice",
-                "repeat": "none", "content": "check", "job_id": job_id,
-            }]})
-            await manager.update_plugin_config(pid, {
-                "autonomy_enabled": False, "group_create_policy": "admin_only",
-                "action_policy": "admin_and_trusted_bot", "random_check_enabled": False,
-                "random_check_daily_count": 1, "advanced_config": {
-                    "autonomy_mode": "plan_only", "daily_reflection_hour": 10,
-                    "random_check_start_hour": 10,
+            assert (
+                plugin.config.group_create_policy
+                == plugin.config.action_policy
+                == "all"
+            )
+            assert (
+                plugin.config.autonomy_enabled
+                and plugin.config.autonomy_mode == "trusted_admin"
+            )
+            assert (
+                plugin.config.random_check_enabled
+                and plugin.config.random_check_daily_count == 4
+            )
+            assert (
+                not plugin.config.allowed_sessions and not plugin._scheduler.get_jobs()
+            )
+            await plugin._storage.save(
+                {
+                    sid: [
+                        {
+                            "time": "2099-01-01 10:00",
+                            "creator_id": "alice",
+                            "repeat": "none",
+                            "content": "check",
+                            "job_id": job_id,
+                        }
+                    ]
+                }
+            )
+            await manager.update_plugin_config(
+                pid,
+                {
+                    "autonomy_enabled": False,
+                    "group_create_policy": "admin_only",
+                    "action_policy": "admin_and_trusted_bot",
+                    "random_check_enabled": False,
+                    "random_check_daily_count": 1,
+                    "advanced_config": {
+                        "autonomy_mode": "plan_only",
+                        "daily_reflection_hour": 10,
+                        "random_check_start_hour": 10,
+                    },
                 },
-            })
+            )
         else:
-            assert not plugin.config.autonomy_enabled and not plugin.config.random_check_enabled
+            assert (
+                not plugin.config.autonomy_enabled
+                and not plugin.config.random_check_enabled
+            )
             assert plugin.config.group_create_policy == "admin_only"
             assert plugin.config.action_policy == "admin_and_trusted_bot"
             assert plugin.config.autonomy_mode == "plan_only"
             assert plugin.config.random_check_daily_count == 1
-            assert plugin.config.daily_reflection_hour == plugin.config.random_check_start_hour == 10
+            assert (
+                plugin.config.daily_reflection_hour
+                == plugin.config.random_check_start_hour
+                == 10
+            )
             assert [job.id for job in plugin._scheduler.get_jobs()] == [job_id]
             if phase == "config":
                 await manager.reload(pid)
             else:
                 await deliver_one(plugin, sid)
-                await plugin._storage.save({sid: [{
-                    "time": "2099-01-01 10:00", "job_id": "smoke-action",
-                    "repeat": "none", "content": "check", "action": "offline",
-                    "owner_type": "user", "owner_id": "alice", "owner_adapter_name": "Test",
-                    "action_author": {"type": "web", "id": "web:authenticated-admin"},
-                }]})
+                await plugin._storage.save(
+                    {
+                        sid: [
+                            {
+                                "time": "2099-01-01 10:00",
+                                "job_id": "smoke-action",
+                                "repeat": "none",
+                                "content": "check",
+                                "action": "offline",
+                                "owner_type": "user",
+                                "owner_id": "alice",
+                                "owner_adapter_name": "Test",
+                                "action_author": {
+                                    "type": "web",
+                                    "id": "web:authenticated-admin",
+                                },
+                            }
+                        ]
+                    }
+                )
                 await deliver_one(plugin, sid)
                 if VERSION == "v3.5.0":
                     await exercise_local_tool(plugin, sid)
@@ -152,15 +233,18 @@ async def exercise_loaded(manager, pid, app, registered_names):
                 await manager.terminate(pid)
         assert old_task.done() and not old_scheduler.running
     assert not registered_names()
-    print(f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed")
+    print(
+        f"{VERSION} load/config/reload/terminate, job recovery, offline delivery and anonymous HTTP 401 passed"
+    )
 
 
 async def exercise_sqlite_reload(manager, pid, plugin, sid):
     """Disabled reload must not rebuild a migrated store from frozen JSON."""
+    from _events import batch, message
+
     from core.plugin.handlers import EventType, event_handler_reg
     from core.provider import LLMRequest
     from core.tag import TagSet
-    from _events import batch, message
 
     selection = load_plugin_module("storage_selection")
     folder = plugin._storage.backend.path.parent
@@ -189,12 +273,15 @@ async def exercise_sqlite_reload(manager, pid, plugin, sid):
         if phase == "enable":
             await manager.reload(pid)
             assert not active._scheduler.running
-    print("Disabled reload, automatic SQLite activation, request-local tools and SQLite reload passed")
+    print(
+        "Disabled reload, automatic SQLite activation, request-local tools and SQLite reload passed"
+    )
 
 
 async def exercise_local_tool(plugin, sid):
     """Dispatch real registered hooks and verify that the shared tool pool stays unchanged."""
     from _events import batch, message
+
     from core.plugin.handlers import EventType, event_handler_reg
     from core.provider import LLMRequest
     from core.tag import TagSet
@@ -212,7 +299,9 @@ async def exercise_local_tool(plugin, sid):
     for name in ("list_reminder_plans", "manage_reminder_plan"):
         assert name in request.tool_set and name not in plugin.ctx.tool_mgr.tool_set
     assert "schedule_self_check" not in plugin.ctx.tool_mgr.tool_set
-    assert "已安排" in await tool.execute(event, time="2099-01-01 08:00", note="offline")
+    assert "已安排" in await tool.execute(
+        event, time="2099-01-01 08:00", note="offline"
+    )
     (item,) = (await plugin._storage.load())[sid]
     assert item["owner_id"] == "bot:Test:bot"
 

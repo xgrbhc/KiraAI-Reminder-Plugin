@@ -13,11 +13,9 @@
 ```powershell
 python offline_store.py ../trial-01 --source ../state-copy --require-all
 python offline_store.py ../trial-01 --require-all
-python tests/benchmark_offline_store.py
-python -m pytest tests/test_offline_store.py tests/test_plan_preview.py -q
 ```
 
-前三条只需要标准库。最后一条使用隔离测试环境和宿主源码。工具只处理 `reminders.json`、`autonomous_state.json` 和 `delivery_state.json`。配置、提示词和宿主数据库均不在范围内。只有明确知道历史副本尚未产生部分文件时才省略 `--require-all`，核对控制台的缺档、会话和记录统计。自主状态的记录数按意图统计。
+以上两条只需要标准库。历史基准和原型测试可在 `ce155f3` 查阅，当前回归见[存储与计划](TESTING.md)。工具只处理 `reminders.json`、`autonomous_state.json` 和 `delivery_state.json`。配置、提示词和宿主数据库均不在范围内。只有明确知道历史副本尚未产生部分文件时才省略 `--require-all`，核对控制台的缺档、会话和记录统计。自主状态的记录数按意图统计。
 
 1. 源目录存在 `followup_pending.json` 时立即停止。先备份全部原件并交给原插件恢复，冲突由人工核对，禁止删掉恢复记录绕过检查。新输出目录独占创建。源文件字节备份在 `backup/`。
 2. [演练工具](../offline_store.py)在独立事务构建 `snapshot.sqlite3`。按原文档、会话、顺序存放任务和投递快照，自主状态保留根字段及各会话内容。重复编号仅对同会话非空提醒编号拒绝，允许相同任务的多份回执。未知字段保留。重复 JSON 键、无法保留精度的数字、非法形状和非常规文件均不能通过。
@@ -28,7 +26,7 @@ python -m pytest tests/test_offline_store.py tests/test_plan_preview.py -q
 
 [plan_preview.py](../plan_preview.py) 仅供开发测试。入口 `open_preview` 需要已验证的演练目录、调用方提供的实时授权检查。主体来自插件身份解析，不能让模型指定。每次写入先取得 SQLite 写锁，再复核授权、会话、所有者与计划版本。创建可同时加入多条任务。独立提醒无须计划，单条任务暂限一个计划。支持查询、加入、移出、解散，均不改写任务本身。子任务按原记录顺序返回，尚未接入实时调度时间。
 
-[隔离测试](../tests/test_plan_preview.py) 使用插件创建的单次、每日、随机批次及 AI 回看。验证用户和 AI 各自建组，解绑和解散保留子任务，重新打开后关系仍在，越权或中途冲突整批回滚，两个连接竞争同一版本时仅一个成功。会话撤权和观察模式在新写入时生效。
+[隔离测试](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_plan_preview.py) 使用插件创建的单次、每日、随机批次及 AI 回看。验证用户和 AI 各自建组，解绑和解散保留子任务，重新打开后关系仍在，越权或中途冲突整批回滚，两个连接竞争同一版本时仅一个成功。会话撤权和观察模式在新写入时生效。
 
 **限制**　原型操作限定在该数据库的计划表和关联表。旧版 JSON 导出不包含这些新表，不能用于恢复新增的计划关系。离线原型按已提供的授权回调工作，尚无线上 API、模型工具、看板、整组暂停或计划级调度补偿。不得直接把同步演练代码挂到宿主事件循环中。
 
@@ -46,9 +44,9 @@ python -m pytest tests/test_offline_store.py tests/test_plan_preview.py -q
 
 ## 单会话事务和调度恢复实验
 
-2026-12-13 · [sqlite_trial.py](../sqlite_trial.py) · [8 项隔离测试](../tests/test_sqlite_trial.py)
+2026-12-13 · [sqlite_trial.py](../sqlite_trial.py) · [8 项隔离测试](https://github.com/xgrbhc/KiraAI-Reminder-Plugin/blob/v2.6.2/tests/test_sqlite_trial.py)
 
-在隔离插件目录执行 `python -m pytest tests/test_sqlite_trial.py -q`。实验从通过核验的 JSON 导出内容重建临时库，保留原快照。仅支持同时已有提醒和自主状态的会话。读取返回版本号、提醒、会话自主状态和待同步标记。
+以下为精简前的实验记录。实验从通过核验的 JSON 导出内容重建临时库，保留原快照。仅支持同时已有提醒和自主状态的会话。读取返回版本号、提醒、会话自主状态和待同步标记。
 
 1. 提交前验证版本及待同步标记。以单个写事务更新提醒、意图和版本，阻止旧版本覆盖新修改。两个独立连接同时写同一版本时只允许一个成功。
 2. 数据提交后在写锁外执行调度回调。回调失败时核对版本，再补偿原数据并递增版本，保留待同步标记。调度与持久化没有共享事务，不能假定调度器已经回滚。
