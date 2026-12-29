@@ -210,8 +210,15 @@ class DeliveryTracker:
                 found = dict(entry)
                 break
         if found and status == "llm_received":
-            await self._cleanup_confirmed(sid, found)
-            await self._prune_closed(sid)
+            # The ledger commit has completed. Reconciliation can finish cleanup
+            # without replaying the action or treating its receipt as a failed write.
+            try:
+                await self._cleanup_confirmed(sid, found)
+                await self._prune_closed(sid)
+            except STORAGE_ERRORS as error:
+                if not self.actions.pending(sid, delivery_id):
+                    raise
+                report(delivery_id, "cleanup_deferred", error, status=status)
         elif merged:
             await self._prune_closed(sid)
         return found

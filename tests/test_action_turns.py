@@ -59,10 +59,16 @@ def test_multiple_tools_one_receipt_no_ledger_reread_or_replay(running, monkeypa
             duplicate = batch(*event.messages)
             await plugin.enforce_autonomy_tool_policy(duplicate, LLMRequest())
             assert duplicate.is_stopped
-            await plugin.acknowledge_delivery(event, LLMResponse("ok"))
+            # A post-commit housekeeping failure cannot undo a persisted receipt.
+            with monkeypatch.context() as patch:
+                prune = AsyncMock(side_effect=sqlite3.OperationalError("busy"))
+                patch.setattr(plugin._delivery, "_prune_closed", prune)
+                await plugin.acknowledge_delivery(event, LLMResponse("ok"))
+                prune.assert_awaited_once_with(user.sid)
             entry = await plugin._delivery.find_entry(user.sid, did)
             assert entry["status"] == "llm_received"
             assert not (await plugin._storage.load()).get(user.sid)
+            assert await guard(plugin, event) is None
 
             async def hook(ctx):
                 ctx.agent_context = SimpleNamespace(event=event)
