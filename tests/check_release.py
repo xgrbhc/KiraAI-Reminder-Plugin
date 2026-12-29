@@ -71,6 +71,7 @@ def check_archive(commit, autocrlf):
         manifest = json.loads(archive.read("manifest.json"))
         for name in (
             "main.py",
+            "action_turns.py",
             "schema.json",
             "requirements.txt",
             "reminder_backup.py",
