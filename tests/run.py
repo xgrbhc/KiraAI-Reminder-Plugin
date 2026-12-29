@@ -24,7 +24,7 @@ MODULES = {
         autonomy_data_validation autonomy_experience followup_summary intent_update_validation
         self_check_creation self_check_dispatch""",
     "config": "config_migration_safety contracts prompt_context prompt_sources",
-    "delivery": "delivery delivery_information reliability list_overdue scheduler",
+    "delivery": "delivery action_turns delivery_information reliability list_overdue scheduler",
     "plans": """plan_preview plan_service plan_view plan_scheduling plan_tool_sources
         plan_tools web_plans sqlite_integration""",
     "reminders": """reminder_service recurring_time list_overdue random_limits random_minutes
@@ -33,7 +33,7 @@ MODULES = {
         sqlite_backup reminder_backup sqlite_store sqlite_ownership sqlite_capacity sqlite_integration""",
     "core": QUICK
     + """confirmation identity_permissions message_sources reliability
-        delivery job_consistency self_check_dispatch plan_scheduling plan_tools
+        delivery action_turns job_consistency self_check_dispatch plan_scheduling plan_tools
         sqlite_integration sqlite_ownership automatic_migration storage_fail_closed independent_review""",
 }
 

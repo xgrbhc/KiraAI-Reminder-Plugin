@@ -35,13 +35,23 @@ async def deliver_one(plugin, sid):
     assert not event.is_stopped
     await plugin.acknowledge_delivery(event, LLMResponse(""))
     assert (await plugin._storage.load())[sid] == []
-    assert (await plugin._delivery_storage.load())[sid][0]["status"] == "llm_received"
+    receipts = (await plugin._delivery_storage.load())[sid]
+    assert any(r["job_id"] == record["job_id"] and r["status"] == "llm_received" for r in receipts)
+    if record.get("action"):
+        assert plugin._actions().get(event).acknowledged
+        if hasattr(plugin, "guard_autonomy_call"):
+            blocked = []
+            ctx = SimpleNamespace(event=event, tool=SimpleNamespace(name="session_send"), set_result=blocked.append)
+            await plugin.guard_autonomy_call(ctx)
+            assert not blocked
+        if hasattr(plugin, "finish_action_turn"):
+            await plugin.finish_action_turn(event, None)
+            assert not plugin._actions().get(event)
     assert events.empty()
 
 
 async def exercise():
-    from core.config.default import VERSION
-    from core.plugin import PluginContext, PluginManager, on
+    from core.plugin import PluginContext, PluginManager
     from core.utils.path_utils import get_data_path
 
     ctx = PluginContext(**{f.name: None for f in fields(PluginContext) if f.init})
@@ -66,6 +76,19 @@ async def exercise():
     root = get_data_path() / "plugins" / pid
     shutil.copytree(PLUGIN_DIR, root, ignore=shutil.ignore_patterns(".git", ".venv", "venv", "node_modules", ".npm-cache", "__pycache__"))
     assert await manager.load_plugin_from_dir(root, auto_install=False) == pid
+    try:
+        await exercise_loaded(manager, pid, app, registered_names)
+    finally:
+        # Release the SQLite lease even when a failed assertion aborts the test.
+        if manager.get_plugin_inst(pid):
+            await manager.terminate(pid)
+
+
+async def exercise_loaded(manager, pid, app, registered_names):
+    from core.config.default import VERSION
+    from core.plugin import on
+    from core.utils.path_utils import get_data_path
+
     sid = "Test:dm:alice"
     job_id = "smoke-once"
     for phase in ("load", "config", "reload"):
@@ -78,7 +101,7 @@ async def exercise():
         comp = manager.get_plugin_components()[pid]
         assert len(registered_names()) == len(comp.tools) == 19
         assert set(registered_names()) == set(comp.tools)
-        assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call"))
+        assert len(comp.hooks) == 8 + int(hasattr(on, "tool_call")) + int(hasattr(on, "final_result"))
         assert len(comp.pages) == 1 and len(comp.api_routes) == 8
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             response = await client.get(f"/api/plugin/{pid}/sessions")
@@ -115,6 +138,13 @@ async def exercise():
             if phase == "config":
                 await manager.reload(pid)
             else:
+                await deliver_one(plugin, sid)
+                await plugin._storage.save({sid: [{
+                    "time": "2099-01-01 10:00", "job_id": "smoke-action",
+                    "repeat": "none", "content": "check", "action": "offline",
+                    "owner_type": "user", "owner_id": "alice", "owner_adapter_name": "Test",
+                    "action_author": {"type": "web", "id": "web:authenticated-admin"},
+                }]})
                 await deliver_one(plugin, sid)
                 if VERSION == "v3.5.0":
                     await exercise_local_tool(plugin, sid)

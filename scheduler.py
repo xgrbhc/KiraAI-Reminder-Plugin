@@ -294,21 +294,25 @@ class ReminderScheduler:
             else:
                 cat_str = f"[{category}] " if category else ""
                 msg = f"\u23f0 {cat_str}提醒：{content}"
-                if action and not self._can_publish_action(sid, reminder):
-                    logger.warning(f"[Reminder] 跳过未获当前授权的自动动作 job_id={job_id}")
-                    action = ""
-                if action:
-                    msg += f"\n\U0001f449 自动动作指令：{action}\n(请优先执行上述动作建议并回复结果)"
 
-            chain = MessageChain([Text(msg)])
             sent = False
             for attempt in range(1, _FIRE_MAX_RETRIES + 1):
                 # Recheck after opening the ledger and after every retry delay.
                 latest = await in_session(self._storage, sid).load()
-                if (reminder not in latest.get(sid, []) or not await self._permitted(sid, reminder)
-                        or (action and not self._can_publish_action(sid, reminder))):
+                if reminder not in latest.get(sid, []) or not await self._permitted(sid, reminder):
                     await self._delivery.mark(sid, delivery_id, "failed", "reminder changed or authorization revoked")
                     return
+                if action and not self._can_publish_action(sid, reminder):
+                    if attempt > 1:
+                        await self._delivery.mark(sid, delivery_id, "failed", "action revoked during retry")
+                        return
+                    logger.warning("[Reminder] Action omitted before dispatch: authorization revoked")
+                    action = ""
+                if attempt == 1:
+                    if action:
+                        msg += f"\n\U0001f449 自动动作指令：{action}\n(请优先执行上述动作建议并回复结果)"
+
+                    chain = MessageChain([Text(msg)])
                 try:
                     owner_type = str(reminder.get("owner_type") or "legacy")
                     if owner_type == PrincipalKind.BOT.value:

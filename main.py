@@ -23,6 +23,7 @@ from core.chat.session import User, Group, Session
 from core.chat.message_elements import Text
 from core.utils.path_utils import get_data_path
 
+from .action_turns import ERRORS as ACTION_ERRORS, report as report_action
 from .identity import (
     ENVELOPE_NAMESPACE,
     event_messages,
@@ -74,7 +75,7 @@ from .prompt_settings import resolve_prompt
 from .message_sources import MessageSources, requires_source_selection, CONFIRMATION_REQUIRED
 from .confirmation_routes import ConfirmationRoutes
 from .quick_commands import QuickCommands
-from .delivery import DeliveryTracker, delivery_time_fields
+from .delivery import STORAGE_ERRORS, DeliveryTracker, delivery_time_fields
 from .reminder_service import ReminderService
 from .self_check import CAPABILITY, CheckTool, SelfChecks, adapter_self_id
 from .scheduler import ReminderScheduler, reminder_schedule_info
@@ -235,6 +236,8 @@ class ReminderPlugin(BasePlugin):
 
     async def _terminate_services(self):
         self._checks().close()
+        if actions := self._actions():
+            actions.close()
         if self._health_task:
             self._health_task.cancel()
             await asyncio.gather(self._health_task, return_exceptions=True)
@@ -281,17 +284,45 @@ class ReminderPlugin(BasePlugin):
             self._reject_internal_event(event, req)
             return
         if principal.trusted and principal.delivery_id:
+            tracker = self._delivery
+            lifecycle = self._checks()
+            sid, did = principal.session_id, principal.delivery_id
             try:
-                current = await self._delivery.pending_snapshot(principal.session_id, principal.delivery_id)
-                if current and principal.action_included and not self._can_publish_action(principal.session_id, current):
-                    current = None
-                    await self._delivery.mark(principal.session_id, principal.delivery_id, "failed", "action revoked before model request")
-            except (ReminderStorageError, OSError):
-                current = False
-            if not current:
+                if principal.action_included:
+                    current = await tracker.pending_snapshot(sid, did, action=True)
+                    if not current:
+                        self._reject_internal_event(event, req)
+                        return
+                    if (lifecycle.closed or lifecycle is not self._checks()
+                            or tracker is not self._delivery or self._get_principal(event) != principal):
+                        report_action(did, "source_changed")
+                        self._reject_internal_event(event, req)
+                        return
+                    if not self._can_publish_action(sid, current):
+                        report_action(did, "revoked")
+                        self._reject_internal_event(event, req)
+                        await tracker.mark(sid, did, "failed", "action revoked before model request")
+                        return
+                    if not tracker.actions.bind(event, principal, current):
+                        self._reject_internal_event(event, req)
+                        return
+                elif not await tracker.pending_snapshot(sid, did):
+                    self._reject_internal_event(event, req)
+                    return
+            except STORAGE_ERRORS as error:
+                report_action(did, "request_storage_error", error)
                 self._reject_internal_event(event, req)
                 return
         self._filter_internal_event_tools(event, req)
+
+    def _actions(self):
+        return getattr(getattr(self, "_delivery", None), "actions", None)
+
+    if hasattr(on, "final_result"):
+        @on.final_result(priority=Priority.HIGH)
+        async def finish_action_turn(self, event, *_):
+            if actions := self._actions():
+                actions.finish(event)
 
     def _checks(self) -> SelfChecks:
         if not hasattr(self, "_self_checks"):
@@ -332,6 +363,10 @@ class ReminderPlugin(BasePlugin):
         @on.tool_call(priority=Priority.HIGH)
         async def guard_autonomy_call(self, ctx):
             # A model turn can outlive a mode change, intent suspension or reload.
+            actions = self._actions()
+            if actions and (turn := actions.get(ctx.event)):
+                turn.guard(ctx, self._can_publish_action)
+                return
             if ctx.event is None or (id(ctx.event) not in self._checks().turns and not self._marked_internal(ctx.event)):
                 return
             principal = self._get_principal(ctx.event)
@@ -354,14 +389,9 @@ class ReminderPlugin(BasePlugin):
                     ctx.set_result("❌ 当前自主权限不允许此操作")
                     return
             if principal.action_included:
-                # A successful response may already have removed the one-shot task.
-                try:
-                    entry = await self._delivery.find_entry(principal.session_id, principal.delivery_id)
-                except (ReminderStorageError, OSError):
-                    entry = None
-                if (not entry or entry.get("status") != "llm_received"
-                        or not self._can_publish_action(principal.session_id, entry.get("reminder") or {})):
-                    ctx.set_result("❌ 当前权限不允许此自动动作")
+                # A receipt alone is never a reusable grant for another event.
+                report_action(principal.delivery_id, "not_bound")
+                ctx.set_result("❌ " + ACTION_ERRORS["not_bound"])
 
     @on.llm_request(priority=Priority.LOW)
     async def inject_delivery_issues(self, event: KiraMessageBatchEvent, req: LLMRequest, *_):
@@ -423,14 +453,21 @@ class ReminderPlugin(BasePlugin):
 
     @on.exception(priority=Priority.HIGH)
     async def observe_provider_failure(self, event: KiraMessageBatchEvent, exc: KiraExceptionEvent, *_):
-        principal = self._get_principal(event)
+        if exc.source != "provider" or exc.stage != "agent_loop":
+            return
+        actions = self._actions()
+        if actions and (turn := actions.get(event)):
+            turn.reject("provider_failed")
+            principal = turn.principal
+        else:
+            principal = self._get_principal(event)
+            if principal.action_included:
+                return
         if not (principal.trusted and principal.delivery_id):
             return
         if principal.origin not in {EventOrigin.REMINDER_FIRE, EventOrigin.AUTONOMY_FOLLOWUP_DUE}:
             return
-        if exc.source != "provider" or exc.stage != "agent_loop":
-            return
-        await self._mark_provider_failure(self._get_sid(event), principal.delivery_id)
+        await self._mark_provider_failure(principal.session_id, principal.delivery_id)
 
     async def _mark_provider_failure(self, sid: str, delivery_id: str):
         failed = getattr(self, "_failed_provider_deliveries", None)
@@ -444,7 +481,13 @@ class ReminderPlugin(BasePlugin):
 
     @on.llm_response(priority=Priority.HIGH)
     async def acknowledge_delivery(self, event: KiraMessageBatchEvent, resp: LLMResponse, *_):
+        actions = self._actions()
+        if actions and (action := actions.get(event)):
+            await self._acknowledge_action(action, event, resp)
+            return
         principal = self._get_principal(event)
+        if principal.action_included:
+            return
         turn = self._checks().turns.get(id(event))
         if turn or CAPABILITY in principal.capabilities:
             allowed = False
@@ -477,6 +520,26 @@ class ReminderPlugin(BasePlugin):
         entry = await self._delivery.mark(sid, principal.delivery_id, "llm_received")
         if entry and entry.get("status") == "llm_received" and self._is_autonomous_reminder(entry.get("reminder") or {}):
             await self._mark_autonomous_followup_fired(sid, entry["reminder"])
+
+    async def _acknowledge_action(self, turn, event, resp):
+        sid, did = turn.principal.session_id, turn.principal.delivery_id
+        if not turn.valid(event):
+            return
+        if getattr(resp, "status", "success") != "success":
+            turn.reject("provider_failed")
+            await self._mark_provider_failure(sid, did)
+            return
+        if turn.acknowledged:
+            return
+        try:
+            entry = await self._delivery.mark(sid, did, "llm_received", require_current=True)
+        except STORAGE_ERRORS as error:
+            turn.reject("receipt_error", error)
+            return
+        if not entry or entry.get("status") != "llm_received" or entry.get("job_id") != turn.job_id:
+            turn.reject("receipt_error")
+        elif turn.valid(event):
+            turn.acknowledged = True
 
     @staticmethod
     def _has_mixed_senders(event: KiraMessageBatchEvent) -> bool:
@@ -1300,6 +1363,7 @@ class ReminderPlugin(BasePlugin):
             add_job=self._add_job,
             get_scheduler=lambda: self._scheduler,
             confirmed_delete=confirmed_delete,
+            on_change=actions.changed if (actions := self._actions()) else None,
         )
 
     # ──────── 工具方法 ────────

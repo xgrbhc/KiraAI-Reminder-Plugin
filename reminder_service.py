@@ -52,6 +52,10 @@ class MutationResult:
         return response
 
 
+class _CreationDenied(Exception):
+    """Abort the write without saving an unchanged document."""
+
+
 class ReminderService:
     """Apply reminder mutations without depending on KiraAI entry-point types."""
 
@@ -73,6 +77,7 @@ class ReminderService:
         add_job: Callable[[str, dict], None],
         get_scheduler: Callable[[], Any] | None = None,
         confirmed_delete: bool = False,
+        on_change: Callable[[str, dict, dict], None] | None = None,
     ) -> None:
         self._storage = storage
         self._pending = pending
@@ -89,12 +94,20 @@ class ReminderService:
         self._add_job = add_job
         self._get_scheduler = get_scheduler
         self._confirmed_delete = confirmed_delete
+        self._on_change = on_change
 
     def _job_commit(self, sid: str) -> Callable[[dict, dict], None]:
-        return reminder_job_commit(
+        sync = reminder_job_commit(
             sid, add_job=self._add_job, remove_job=self._remove_job,
             get_scheduler=self._get_scheduler,
         )
+
+        def commit(before, after):
+            sync(before, after)
+            if self._on_change:
+                self._on_change(sid, before, after)
+
+        return commit
 
     def _action_delivery_error(self, event: Any, action: str | None, targets: Collection[dict]) -> str:
         # Keep existing actions untouched on unrelated edits and allow explicit clearing.
@@ -154,14 +167,8 @@ class ReminderService:
         random_count_max: int | None = None,
     ) -> str:
         try:
-            allowed, reason = self._check_create_permission(event)
-            if not allowed:
-                return reason
             if problem := _invalid_text(content, category, action):
                 return f"❌ {problem}"
-            allowed, reason = self._check_action_permission(event, action)
-            if not allowed:
-                return reason
             if repeat not in ("none", "daily", "weekly", "monthly", "yearly", "interval"):
                 return "❌ repeat 参数无效"
             if repeat == "interval":
@@ -176,10 +183,7 @@ class ReminderService:
             sid = self._get_sid(event)
             # Multiple creations can share a clock tick, including on Windows.
             batch_ts = get_local_now().strftime("%Y%m%d%H%M%S%f") + "_" + uuid.uuid4().hex[:12]
-            creator_info = self._get_creator_info(event)
-            identity_fields = self._identity_fields_for_event(event)
-            if problem := self._action_delivery_error(event, action, [identity_fields]):
-                return problem
+            actor = self._get_principal(event)
             sess_type = "gm" if ":gm:" in sid else "dm"
 
             if time_range_end:
@@ -201,12 +205,19 @@ class ReminderService:
                 return "❌ 不能设置过去的时间"
 
             async with in_session(self._storage, sid).modify(after_save=self._job_commit(sid)) as data:
+                # Validate once after the storage wait and never transfer ownership across it.
+                if self._get_sid(event) != sid or self._get_principal(event) != actor:
+                    raise _CreationDenied("❌ 创建提醒的消息来源已变化，请重新确认。")
                 allowed, reason = self._check_create_permission(event)
                 if not allowed:
-                    return reason
+                    raise _CreationDenied(reason)
                 allowed, reason = self._check_action_permission(event, action)
                 if not allowed:
-                    return reason
+                    raise _CreationDenied(reason)
+                creator_info = self._get_creator_info(event)
+                identity_fields = self._identity_fields_for_event(event)
+                if problem := self._action_delivery_error(event, action, [identity_fields]):
+                    raise _CreationDenied(problem)
                 data.setdefault(sid, [])
 
                 if time_range_end:
@@ -255,6 +266,8 @@ class ReminderService:
                            "interval": f" (每{interval_minutes}分钟)"}.get(repeat, "")
             return (f"已添加: {content}\n"
                     f"[{start_time.strftime('%Y-%m-%d %H:%M')}{repeat_text}]")
+        except _CreationDenied as error:
+            return str(error)
         except Exception as e:
             logger.error(f"[Reminder] 设置提醒失败: {e}")
             return f"设置出错: {e}"

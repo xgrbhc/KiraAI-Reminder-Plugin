@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import re
+import sqlite3
 import uuid
+from collections.abc import Collection
 from contextlib import nullcontext
-from typing import Any, Collection
+from typing import Any
 
+from .action_turns import ActionTurns, report
 from .identity import PrincipalContext, PrincipalKind
 from .job_sync import inactive
 from .permissions import can_view_reminder
-from .storage import ReminderStorage, in_session
+from .storage import ReminderStorage, ReminderStorageError, in_session
 
-
+STORAGE_ERRORS = (ReminderStorageError, OSError, sqlite3.Error)
 ISSUE_STATES = frozenset({"failed", "unconfirmed", "legacy_unconfirmed"})
 OPEN_STATES = ISSUE_STATES | {"awaiting_llm"}
 ACK_TIMEOUT = dt.timedelta(minutes=5)
@@ -92,6 +96,10 @@ class DeliveryTracker:
     def __init__(self, ledger: ReminderStorage, reminders: ReminderStorage):
         self.ledger = ledger
         self.reminders = reminders
+        self.actions = ActionTurns()
+
+    def _timed_out(self, sid, entry, now):
+        return _expired(entry, now) and not self.actions.pending(sid, entry.get("delivery_id"))
 
     async def begin(self, sid: str, reminder: dict[str, Any]) -> str | None:
         """Start a new cycle despite historical issues; guard duplicate live work."""
@@ -112,7 +120,7 @@ class DeliveryTracker:
                     and entry.get("reminder") == reminder
                 ):
                     created = _local_stamp(entry.get("created_at"))
-                    if entry.get("status") == "awaiting_llm" and (created is None or now - created >= ACK_TIMEOUT):
+                    if entry.get("status") == "awaiting_llm" and self._timed_out(sid, entry, now):
                         entry["status"] = "unconfirmed"
                         entry["updated_at"] = _stamp(now)
                     last_due = _local_stamp(entry.get("latest_due_at"))
@@ -182,16 +190,18 @@ class DeliveryTracker:
             for entry in state.get(sid, []):
                 if entry.get("delivery_id") != delivery_id:
                     continue
-                if entry.get("status") not in OPEN_STATES:
+                if entry.get("status") not in OPEN_STATES or (
+                    status == "llm_received" and entry.get("status") != "awaiting_llm"
+                ):
+                    if self.actions.pending(sid, delivery_id):
+                        report(delivery_id, "delivery_not_pending", status=entry.get("status"))
                     return None
-                if status == "llm_received" and entry.get("status") != "awaiting_llm":
-                    return None
-                if status == "llm_received" and _expired(entry, _now()):
+                if status == "llm_received" and self._timed_out(sid, entry, _now()):
                     status = "unconfirmed"
                     error = "response after acknowledgement timeout"
                 if require_current and entry.get("reminder") not in records.get(sid, []):
                     status = "unconfirmed"
-                    error = "self check changed while awaiting response"
+                    error = "reminder changed while awaiting response"
                 entry["status"] = status
                 entry["updated_at"] = _stamp()
                 if error:
@@ -250,17 +260,39 @@ class DeliveryTracker:
         ledger = await in_session(self.ledger, sid).load()
         return next((item for item in ledger.get(sid, []) if item.get("delivery_id") == delivery_id), None)
 
-    async def pending_snapshot(self, sid: str, delivery_id: str) -> dict | None:
-        """Reject delayed, cancelled or superseded notices before model dispatch."""
-        entry = await self.find_entry(sid, delivery_id)
-        if not entry or entry.get("status") != "awaiting_llm":
-            return None
-        if _expired(entry, _now()):
+    async def pending_snapshot(self, sid: str, delivery_id: str, *, action=False) -> dict | None:
+        """Reject stale notices. Only action reads are retried, never writes or dispatch."""
+        for attempt in range(2):
+            try:
+                entry = await self.find_entry(sid, delivery_id)
+                if not entry:
+                    if action:
+                        report(delivery_id, "delivery_not_found")
+                    return None
+                if entry.get("status") != "awaiting_llm":
+                    if action:
+                        report(delivery_id, "delivery_not_pending", status=entry.get("status"))
+                    return None
+                records = await in_session(self.reminders, sid).load()
+                break
+            except STORAGE_ERRORS as error:
+                if not action:
+                    raise
+                report(delivery_id, "delivery_read_error", error)
+                if attempt:
+                    return None
+                await asyncio.sleep(0.05)
+        if self._timed_out(sid, entry, _now()):
+            if action:
+                report(delivery_id, "queue_timeout")
             await self.mark(sid, delivery_id, "unconfirmed", "queue timeout")
             return None
-        current = (await in_session(self.reminders, sid).load()).get(sid, [])
         snapshot = entry.get("reminder")
-        return snapshot if snapshot in current else None
+        if not snapshot or snapshot not in records.get(sid, []):
+            if action:
+                report(delivery_id, "task_changed")
+            return None
+        return snapshot
 
     async def reconcile(self, *, startup: bool = False, session_id: str | None = None) -> None:
         """Keep old overdue reminders visible; never replay ambiguous events."""
@@ -282,7 +314,7 @@ class DeliveryTracker:
                     needs_update = True
                 if status in ISSUE_STATES and entry.get("job_id") not in current_by_job:
                     needs_update = True
-                if status == "awaiting_llm" and _expired(entry, now):
+                if status == "awaiting_llm" and self._timed_out(sid, entry, now):
                     needs_update = True
         if not needs_update and not any(
             any(_untracked_overdue(records, ledger_snapshot.get(sid, []), overdue_cutoff))
@@ -304,7 +336,7 @@ class DeliveryTracker:
                         entry["status"] = "resolved"
                         entry["resolution"] = "reminder_deleted"
                         entry["updated_at"] = _stamp(now)
-                    if entry.get("status") == "awaiting_llm" and _expired(entry, now):
+                    if entry.get("status") == "awaiting_llm" and self._timed_out(sid, entry, now):
                         entry["status"] = "unconfirmed"
                         entry["updated_at"] = _stamp(now)
                 self._merge_repeat_issues(entries)

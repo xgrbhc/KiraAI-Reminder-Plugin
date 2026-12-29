@@ -103,11 +103,12 @@ def test_registered_entry_points(reminder_main):
     components = _plugin_components["reminder_plugin"]
     assert set(components.tools) == TOOL_NAMES
     assert all(tool["parameters"]["type"] == "object" for tool in components.tools.values())
-    assert len(components.hooks) == 9
+    assert len(components.hooks) == 10
     assert {hook.handler.__name__ for hook in components.hooks} == {
         "configure_self_check",
         "inject_usage_prompt",
         "guard_autonomy_call",
+        "finish_action_turn",
         "enforce_autonomy_tool_policy",
         "handle_quick_command",
         "inject_delivery_issues",
@@ -141,7 +142,7 @@ def test_fresh_main_import_keeps_single_registration_set(reminder_main):
             load_plugin_module("main", package_name=package_name)
             components = _plugin_components["reminder_plugin"]
             assert set(components.tools) == TOOL_NAMES
-            assert len(components.hooks) == 9
+            assert len(components.hooks) == 10
             assert len(components.pages) == 1
             assert len(components.api_routes) == 8
     finally:
